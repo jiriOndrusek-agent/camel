@@ -1,0 +1,70 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.camel.component.langchain4j.core.guardrails;
+
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import dev.langchain4j.data.message.ChatMessage;
+import dev.langchain4j.data.message.UserMessage;
+import dev.langchain4j.guardrail.GuardrailRequestParams;
+import dev.langchain4j.invocation.InvocationContext;
+
+/**
+ * Maps LangChain4j guardrail requests to {@code camel-ai-guardrail} requests.
+ */
+final class CamelRouteGuardrailSupport {
+
+    private CamelRouteGuardrailSupport() {
+    }
+
+    static List<String> checkTags(List<String> tags) {
+        if (tags == null || tags.isEmpty()) {
+            throw new IllegalArgumentException("At least one guardrail tag is required");
+        }
+        return List.copyOf(tags);
+    }
+
+    static Object memoryId(GuardrailRequestParams params) {
+        InvocationContext context = params != null ? params.invocationContext() : null;
+        return context != null ? context.chatMemoryId() : null;
+    }
+
+    static Map<String, Object> invocationParameters(GuardrailRequestParams params) {
+        InvocationContext context = params != null ? params.invocationContext() : null;
+        return context != null && context.invocationParameters() != null
+                ? Collections.unmodifiableMap(new HashMap<>(context.invocationParameters().asMap()))
+                : null;
+    }
+
+    /** The text of a user message, or {@code null} when it is not a single text (an image, say). */
+    static String text(UserMessage message) {
+        return message != null && message.hasSingleText() ? message.singleText() : null;
+    }
+
+    static String lastUserMessage(List<ChatMessage> messages) {
+        UserMessage last = null;
+        for (ChatMessage message : messages) {
+            if (message instanceof UserMessage user) {
+                last = user;
+            }
+        }
+        return text(last);
+    }
+}
