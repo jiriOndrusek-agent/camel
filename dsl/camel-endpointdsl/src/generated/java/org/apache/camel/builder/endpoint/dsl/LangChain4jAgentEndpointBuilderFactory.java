@@ -232,6 +232,26 @@ public interface LangChain4jAgentEndpointBuilderFactory {
             return this;
         }
         /**
+         * A comma-separated list of guardrail tags. The agent checks each
+         * message with the routes that start from an ai-guardrail endpoint with
+         * one of these tags: the input routes before the model is called, the
+         * output routes on its answer. Each tag needs an input and an output
+         * route, otherwise the context fails to start. Requires
+         * camel-ai-guardrail on the classpath. Only works when Camel creates
+         * the agent, from agentConfiguration or provider.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: producer
+         * 
+         * @param guardrailTags the value to set
+         * @return the dsl builder
+         */
+        default LangChain4jAgentEndpointBuilder guardrailTags(String guardrailTags) {
+            doSetProperty("guardrailTags", guardrailTags);
+            return this;
+        }
+        /**
          * The JSON schema that the answer of the model must follow, inline or
          * as a resource (classpath:, file:, ...). Camel sends it to the model
          * as the response format, and the body is the answer as JSON text. Only

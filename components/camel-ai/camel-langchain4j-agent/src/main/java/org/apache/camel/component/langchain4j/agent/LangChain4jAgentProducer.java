@@ -48,9 +48,11 @@ import dev.langchain4j.service.tool.ToolExecutor;
 import dev.langchain4j.service.tool.ToolProvider;
 import dev.langchain4j.service.tool.ToolProviderRequest;
 import dev.langchain4j.service.tool.ToolProviderResult;
+import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.Message;
 import org.apache.camel.RuntimeCamelException;
+import org.apache.camel.StartupListener;
 import org.apache.camel.component.ai.observability.GenAiErrorSupport;
 import org.apache.camel.component.ai.observability.GenAiMessages;
 import org.apache.camel.component.ai.observability.GenAiModelResolver;
@@ -96,6 +98,7 @@ public class LangChain4jAgentProducer extends DefaultProducer {
     private Agent agent;
     private List<McpClient> materializedMcpClients;
     private ExecutorService managedToolExecutionExecutor;
+    private List<String> guardrailTags;
 
     public LangChain4jAgentProducer(LangChain4jAgentEndpoint endpoint) {
         super(endpoint);
@@ -150,11 +153,30 @@ public class LangChain4jAgentProducer extends DefaultProducer {
             }
         }
 
+        if (ObjectHelper.isNotEmpty(endpoint.getConfiguration().getGuardrailTags())) {
+            if (endpoint.getConfiguration().getAgentConfiguration() == null
+                    || endpoint.getConfiguration().getAgent() != null
+                    || endpoint.getConfiguration().getAgentFactory() != null) {
+                throw new IllegalArgumentException(
+                        "guardrailTags only works in inline agent creation mode (agentConfiguration or provider, without"
+                                                   + " agent or agentFactory)");
+            }
+            if (getEndpoint().getCamelContext().getClassResolver()
+                    .resolveClass(RouteGuardrailsSupport.REGISTRY_CLASS)
+                == null) {
+                throw new IllegalArgumentException("guardrailTags requires camel-ai-guardrail on the classpath");
+            }
+            guardrailTags = RouteGuardrailsSupport.parseTags(endpoint.getConfiguration().getGuardrailTags());
+        }
+
         if (endpoint.getConfiguration().getAgent() != null) {
             agent = endpoint.getConfiguration().getAgent();
         } else if (endpoint.getConfiguration().getAgentConfiguration() != null) {
             AgentConfiguration agentConfiguration = endpoint.getConfiguration().getAgentConfiguration().duplicate();
             applyEndpointToolCallingOptions(agentConfiguration, endpoint.getConfiguration());
+            if (guardrailTags != null) {
+                RouteGuardrailsSupport.attach(endpoint.getCamelContext(), agentConfiguration, guardrailTags);
+            }
             rejectReservedToolName(endpoint.getConfiguration());
             resolveExecuteToolsConcurrentlyExecutor(agentConfiguration);
             agent = agentConfiguration.getChatMemoryProvider() != null
@@ -742,6 +764,24 @@ public class LangChain4jAgentProducer extends DefaultProducer {
         agentFactory = endpoint.getConfiguration().getAgentFactory();
         if (agentFactory != null) {
             agentFactory.setCamelContext(this.endpoint.getCamelContext());
+        }
+
+        if (guardrailTags != null) {
+            // the guardrail routes may start after this route: check the tags once all routes are started. A route
+            // added to a running context is not checked here; the guardrail call fails on a missing tag instead.
+            endpoint.getCamelContext().addStartupListener(new StartupListener() {
+                @Override
+                public void onCamelContextStarted(CamelContext context, boolean alreadyStarted) {
+                    // all routes are started only in onCamelContextFullyStarted
+                }
+
+                @Override
+                public void onCamelContextFullyStarted(CamelContext context, boolean alreadyStarted) {
+                    if (isStarted()) {
+                        RouteGuardrailsSupport.validate(context, guardrailTags, endpoint.getAgentId());
+                    }
+                }
+            });
         }
 
         // Materialize MCP clients from inline mcpServer.<name>.<property> configuration
