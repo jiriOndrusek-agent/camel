@@ -1,0 +1,173 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.camel.component.ai.guardrail;
+
+import java.util.Collection;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import org.apache.camel.CamelContext;
+import org.apache.camel.Exchange;
+import org.apache.camel.ExchangePattern;
+import org.apache.camel.Message;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Runs guardrail routes, independent of the AI framework. AI framework adapters map the {@link AiGuardrailResult}.
+ * <p>
+ * Each route runs on its own exchange (InOut, no header of the caller) on the bounded pool of its consumer, and the
+ * call waits at most the {@code timeout} of the endpoint. It fails closed: a route exception, a timeout, a rejected
+ * call, a stopped route or an unknown outcome is {@link AiGuardrailResult.Fatal}. An exception the route handles itself
+ * ({@code onException} handled, dead letter channel, {@code doCatch}) is fatal too, unless the route then sets
+ * {@link AiGuardrailConstants#OUTCOME}: an explicit outcome always wins. The body of the route is the new text only
+ * when the route sets {@link AiGuardrailConstants#OUTCOME} to {@code rewrite}. Bodies are never logged.
+ *
+ * @since 4.24
+ */
+public final class AiGuardrailExecutor {
+
+    private static final Logger LOG = LoggerFactory.getLogger(AiGuardrailExecutor.class);
+
+    private static final AiGuardrailResult.Success SUCCESS = new AiGuardrailResult.Success();
+
+    private AiGuardrailExecutor() {
+    }
+
+    /**
+     * Runs the guardrails of the given type under the given tags, by order. A rewrite passes the new text to the next
+     * guardrail; the first failure or fatal stops the chain. A tag with no guardrail route is fatal.
+     */
+    public static AiGuardrailResult execute(
+            CamelContext context, Collection<String> tags, AiGuardrailType type, AiGuardrailRequest request) {
+        List<AiGuardrailSpec> specs;
+        try {
+            specs = AiGuardrailRegistry.getOrCreate(context).getGuardrails(tags, type);
+        } catch (IllegalStateException e) {
+            return new AiGuardrailResult.Fatal(null, e.getMessage(), e);
+        }
+        AiGuardrailRequest current = request;
+        boolean rewritten = false;
+        for (AiGuardrailSpec spec : specs) {
+            AiGuardrailResult result = execute(spec, current);
+            if (result instanceof AiGuardrailResult.Rewrite rewrite) {
+                current = current.withText(rewrite.text());
+                rewritten = true;
+            } else if (!(result instanceof AiGuardrailResult.Success)) {
+                return result;
+            }
+        }
+        return rewritten ? new AiGuardrailResult.Rewrite(current.text()) : SUCCESS;
+    }
+
+    /**
+     * Runs one guardrail route.
+     */
+    public static AiGuardrailResult execute(AiGuardrailSpec spec, AiGuardrailRequest request) {
+        String name = spec.getName();
+        AiGuardrailConsumer consumer = spec.getConsumer();
+        ExecutorService pool = consumer.getPool();
+        if (pool == null || !consumer.isRunAllowed() || consumer.isSuspendingOrSuspended()) {
+            return fatal(name, "is not running", null);
+        }
+        Exchange exchange = consumer.getEndpoint().createExchange(ExchangePattern.InOut);
+        exchange.getMessage().setBody(request.text());
+        exchange.setProperty(AiGuardrailConstants.TYPE, spec.getType().name());
+        exchange.setProperty(AiGuardrailConstants.NAME, name);
+        setProperty(exchange, AiGuardrailConstants.MEMORY_ID, request.memoryId());
+        setProperty(exchange, AiGuardrailConstants.USER_MESSAGE, request.userMessage());
+        setProperty(exchange, AiGuardrailConstants.INVOCATION_PARAMETERS, request.invocationParameters());
+
+        Future<?> future;
+        try {
+            future = pool.submit(() -> {
+                consumer.getProcessor().process(exchange);
+                return null;
+            });
+        } catch (RejectedExecutionException e) {
+            return fatal(name, "was rejected (too many calls)", e);
+        }
+        long timeout = consumer.getEndpoint().getTimeout();
+        try {
+            future.get(timeout, TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            future.cancel(true);
+            return fatal(name, "timed out after " + timeout + " ms", e);
+        } catch (InterruptedException e) {
+            future.cancel(true);
+            Thread.currentThread().interrupt();
+            return fatal(name, "was interrupted", e);
+        } catch (ExecutionException e) {
+            return fatal(name, "failed", e.getCause());
+        }
+        if (exchange.getException() != null) {
+            return fatal(name, "failed", exchange.getException());
+        }
+        AiGuardrailResult result = toResult(name, exchange);
+        LOG.debug("Guardrail '{}' returned {}", name, result.getClass().getSimpleName());
+        return result;
+    }
+
+    private static AiGuardrailResult toResult(String name, Exchange exchange) {
+        Message message = exchange.getMessage();
+        String outcome = message.getHeader(AiGuardrailConstants.OUTCOME, String.class);
+        if (outcome == null || outcome.isBlank()) {
+            // the route handled an exception (onException handled, dead letter channel, doCatch) and set no outcome
+            Throwable caught = exchange.getProperty(Exchange.EXCEPTION_CAUGHT, Throwable.class);
+            if (caught != null || exchange.getExchangeExtension().isFailureHandled()) {
+                return fatal(name, "failed", caught);
+            }
+            return SUCCESS;
+        }
+        String text = message.getHeader(AiGuardrailConstants.MESSAGE, String.class);
+        switch (outcome.trim().toLowerCase(Locale.ROOT)) {
+            case AiGuardrailConstants.OUTCOME_SUCCESS:
+                return SUCCESS;
+            case AiGuardrailConstants.OUTCOME_REWRITE:
+                String body = message.getBody(String.class);
+                return body != null
+                        ? new AiGuardrailResult.Rewrite(body)
+                        : fatal(name, "returned rewrite without a body", null);
+            case AiGuardrailConstants.OUTCOME_FAILURE:
+                return new AiGuardrailResult.Failure(
+                        name, text != null ? text : "Guardrail '" + name + "' rejected the text");
+            case AiGuardrailConstants.OUTCOME_FATAL:
+                return new AiGuardrailResult.Fatal(
+                        name, text != null ? text : "Guardrail '" + name + "' rejected the text", null);
+            default:
+                // retry and reprompt are not supported yet: fail closed like any unknown outcome
+                return fatal(name, "returned the unsupported outcome '" + outcome + "'", null);
+        }
+    }
+
+    private static void setProperty(Exchange exchange, String name, Object value) {
+        if (value != null) {
+            exchange.setProperty(name, value);
+        }
+    }
+
+    // the message never contains the exception text, which may quote the checked text
+    private static AiGuardrailResult.Fatal fatal(String name, String what, Throwable cause) {
+        return new AiGuardrailResult.Fatal(name, "Guardrail '" + name + "' " + what, cause);
+    }
+}

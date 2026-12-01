@@ -57,8 +57,19 @@
             <groupId>org.apache.camel</groupId>
             <artifactId>camel-api</artifactId>
         </dependency>
+        <!-- only needed by CamelRouteInputGuardrail and CamelRouteOutputGuardrail -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-ai-guardrail</artifactId>
+            <optional>true</optional>
+        </dependency>
 
         <!-- test dependencies -->
+        <dependency>
+            <groupId>org.apache.camel</groupId>
+            <artifactId>camel-test-junit6</artifactId>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.junit.jupiter</groupId>
             <artifactId>junit-jupiter</artifactId>
