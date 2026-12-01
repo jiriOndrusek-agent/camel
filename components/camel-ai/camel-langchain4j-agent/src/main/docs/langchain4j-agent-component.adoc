@@ -277,6 +277,45 @@ AgentConfiguration configuration = new AgentConfiguration()
 
 The customizer runs in `AbstractAgent.configureBuilder()` after all standard Camel wiring (tool providers, MCP, guardrails, RAG, and the first-class tool-calling options above) and before `build()` is called.
 
+==== Route guardrails
+
+With the `guardrailTags` option, Camel routes check the prompt and the answer of the agent: the routes that start from
+an xref:ai-guardrail-component.adoc[AI Guardrail] endpoint with one of the tags. The `input` routes run before the
+model is called, the `output` routes on its answer. A route either rejects the text (outcome `failure` or `fatal`,
+LangChain4j then throws an `InputGuardrailException` or `OutputGuardrailException`) or replaces it (outcome `rewrite`).
+
+A tag may have `input` routes, `output` routes or both: once the context has started all routes, the agent checks the
+prompt with the tags that have an `input` route, and the answer with the tags that have an `output` route. A tag with
+no route at all fails the context startup, so the agent is never silently unguarded. The startup logs one line per
+tag, at `WARN` when the tag has routes of one type only, so that a route with the wrong `type` is noticed:
+
+----
+ai-guardrail: agent support: tag 'support': input=1 route(s), output=0 route(s)
+----
+
+The split by type is fixed once all routes are started (or at the first call of an agent route added or restarted
+later): a type with no route of the tag at that moment is not checked by this agent until its route is restarted, and
+a `WARN` names the late route. So the guardrail routes may be defined after the agent route, but must be started with
+the context. A guardrail route removed later fails the call closed. An empty `guardrailTags` (for example a property
+placeholder that resolves to empty) fails the startup. The option requires `camel-ai-guardrail` on the
+classpath, and only works when Camel creates the agent (from `agentConfiguration` or `provider`).
+
+._Java-only: reject a prompt with a US social security number_
+[source,java]
+----
+from("direct:support")
+    .to("langchain4j-agent:support?agentConfiguration=#supportAgentConfig&guardrailTags=support");
+
+from("ai-guardrail:no-ssn?type=input&tags=support")
+    .filter(body().regex("(?s).*\\b\\d{3}-\\d{2}-\\d{4}\\b.*"))
+        .setHeader("CamelAiGuardrailOutcome", constant("failure"))
+        .setHeader("CamelAiGuardrailMessage", constant("SSN is not allowed"));
+----
+
+The route guardrails run before the guardrail classes of the `AgentConfiguration` (`withInputGuardrailClasses`,
+`withOutputGuardrailClasses`), which get the rewritten text. They replace guardrail instances that an
+`aiServicesCustomizer` sets.
+
 ==== Concurrent tool execution
 
 When the LLM requests multiple tools in a single turn, LangChain4j can invoke them in parallel via `AgentConfiguration.withExecuteToolsConcurrently()`. Camel route tools (`ai-tool:` consumers discovered through `tags`) run each invocation on an isolated exchange copy, so concurrent execution does not corrupt the producer exchange.
