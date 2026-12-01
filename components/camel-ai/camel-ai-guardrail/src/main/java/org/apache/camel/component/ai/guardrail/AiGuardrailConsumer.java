@@ -1,0 +1,315 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.camel.component.ai.guardrail;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.atomic.LongAdder;
+
+import org.apache.camel.Processor;
+import org.apache.camel.ShutdownRunningTask;
+import org.apache.camel.api.management.ManagedAttribute;
+import org.apache.camel.api.management.ManagedResource;
+import org.apache.camel.component.ai.guardrail.AiGuardrailEvent.Reason;
+import org.apache.camel.spi.ShutdownAware;
+import org.apache.camel.spi.ThreadPoolProfile;
+import org.apache.camel.support.DefaultConsumer;
+import org.apache.camel.util.concurrent.ThreadPoolRejectedPolicy;
+
+/**
+ * Registers the guardrail route in the {@link AiGuardrailRegistry} under its tags, and owns the bounded pool the route
+ * calls run on.
+ * <p>
+ * The route is registered from its creation until its shutdown: while it is not started (also
+ * {@code autoStartup=false}), stopped or suspended, a call to its tags is fatal instead of silently skipping it. Only a
+ * shutdown (the route is removed, or the context stops) deregisters it.
+ * <p>
+ * The bounds are enforced by semaphores, not by the pool: with virtual threads ({@code camel.threads.virtual.enabled})
+ * the Camel pool is one thread per task, bounded by its queue size only, and it would block a caller beyond it instead
+ * of rejecting the call. The counters count the calls since the consumer was created, and are exposed over JMX with
+ * camel-management.
+ * <p>
+ * A graceful shutdown (also a route stop) defers the stop of the consumer, so the calls already admitted finish within
+ * the shutdown timeout; a new call during the shutdown is fatal.
+ *
+ * @since 4.25
+ */
+@ManagedResource(description = "Managed AI guardrail consumer")
+public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAware {
+
+    private volatile Pool pool;
+    private volatile boolean shuttingDown;
+    private AiGuardrailSpec spec;
+    private final List<String> registeredTags = new ArrayList<>();
+    private final LongAdder calls = new LongAdder();
+    private final LongAdder successes = new LongAdder();
+    private final LongAdder rewrites = new LongAdder();
+    private final LongAdder failures = new LongAdder();
+    private final LongAdder fatals = new LongAdder();
+    private final LongAdder timeouts = new LongAdder();
+    private final LongAdder rejections = new LongAdder();
+
+    public AiGuardrailConsumer(AiGuardrailEndpoint endpoint, Processor processor) {
+        super(endpoint, processor);
+    }
+
+    @Override
+    public AiGuardrailEndpoint getEndpoint() {
+        return (AiGuardrailEndpoint) super.getEndpoint();
+    }
+
+    Pool getPool() {
+        return pool;
+    }
+
+    /**
+     * Whether a graceful shutdown (or stop) of the route has begun: new calls are fatal, the admitted ones finish.
+     */
+    boolean isShuttingDown() {
+        return shuttingDown;
+    }
+
+    @Override
+    public boolean deferShutdown(ShutdownRunningTask shutdownRunningTask) {
+        // keep the pool running while the shutdown waits for the admitted calls, and refuse new ones
+        shuttingDown = true;
+        return true;
+    }
+
+    @Override
+    public int getPendingExchangesSize() {
+        // the admitted calls, running or queued: a queued call is not in the inflight repository yet
+        Pool p = pool;
+        return p != null ? p.capacity() - p.slots().availablePermits() : 0;
+    }
+
+    @Override
+    public void prepareShutdown(boolean suspendOnly, boolean forced) {
+        // noop
+    }
+
+    void count(AiGuardrailResult result, Reason reason) {
+        calls.increment();
+        switch (result) {
+            case AiGuardrailResult.Success s -> successes.increment();
+            case AiGuardrailResult.Rewrite r -> rewrites.increment();
+            case AiGuardrailResult.Failure f -> failures.increment();
+            case AiGuardrailResult.Fatal f -> fatals.increment();
+        }
+        if (reason == Reason.TIMEOUT) {
+            timeouts.increment();
+        } else if (reason == Reason.REJECTED) {
+            rejections.increment();
+        }
+    }
+
+    @ManagedAttribute(description = "Number of guardrail calls")
+    public long getCallCount() {
+        return calls.sum();
+    }
+
+    @ManagedAttribute(description = "Number of calls that passed the text unchanged")
+    public long getSuccessCount() {
+        return successes.sum();
+    }
+
+    @ManagedAttribute(description = "Number of calls that rewrote the text")
+    public long getRewriteCount() {
+        return rewrites.sum();
+    }
+
+    @ManagedAttribute(description = "Number of calls that rejected the text with a failure")
+    public long getFailureCount() {
+        return failures.sum();
+    }
+
+    @ManagedAttribute(description = "Number of fatal calls, timeouts and rejections included")
+    public long getFatalCount() {
+        return fatals.sum();
+    }
+
+    @ManagedAttribute(description = "Number of calls that timed out")
+    public long getTimeoutCount() {
+        return timeouts.sum();
+    }
+
+    @ManagedAttribute(description = "Number of calls rejected because the route was saturated")
+    public long getRejectedCount() {
+        return rejections.sum();
+    }
+
+    /**
+     * Registers the route under its tags once the route sets its id, right after it creates the consumer. This also
+     * registers a route with {@code autoStartup=false}, whose consumer is not initialized before its start: until it
+     * starts, its tags are fatal. The route id tells a restarted route (a new consumer) from a duplicate name.
+     */
+    @Override
+    public void setRouteId(String routeId) {
+        super.setRouteId(routeId);
+        if (spec == null && routeId != null) {
+            register();
+        }
+    }
+
+    private void register() {
+        AiGuardrailEndpoint endpoint = getEndpoint();
+        String name = endpoint.getName();
+        AiGuardrailConfiguration config = endpoint.getConfiguration();
+        List<String> tags = endpoint.parseTags();
+        if (config.getType() == null) {
+            throw new IllegalArgumentException("Guardrail '" + name + "' needs type=input or type=output");
+        }
+        if (tags.isEmpty()) {
+            throw new IllegalArgumentException("Guardrail '" + name + "' needs at least one tag");
+        }
+        int concurrency = config.getConcurrency();
+        int queueCapacity = config.getQueueCapacity();
+        if (config.getTimeout() <= 0 || concurrency < 1 || queueCapacity < 1) {
+            throw new IllegalArgumentException(
+                    "Guardrail '" + name + "': timeout, concurrency and queueCapacity must be positive");
+        }
+        if ((long) concurrency + queueCapacity > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Guardrail '" + name + "': concurrency + queueCapacity must not exceed " + Integer.MAX_VALUE);
+        }
+        spec = new AiGuardrailSpec(name, config.getType(), config.getOrder(), tags, this);
+        AiGuardrailRegistry registry = AiGuardrailRegistry.getOrCreate(endpoint.getCamelContext());
+        try {
+            for (String tag : tags) {
+                registry.put(tag, spec);
+                registeredTags.add(tag);
+            }
+        } catch (RuntimeException e) {
+            deregister();
+            throw e;
+        }
+    }
+
+    @Override
+    protected void doStart() throws Exception {
+        super.doStart();
+        shuttingDown = false;
+        AiGuardrailEndpoint endpoint = getEndpoint();
+        String name = endpoint.getName();
+        AiGuardrailConfiguration config = endpoint.getConfiguration();
+        int concurrency = config.getConcurrency();
+        ThreadPoolProfile profile = new ThreadPoolProfile(name);
+        profile.setPoolSize(concurrency);
+        profile.setMaxPoolSize(concurrency);
+        // the semaphores bound the calls: the pool only has to take every admitted one
+        profile.setMaxQueueSize(concurrency + config.getQueueCapacity());
+        // never caller-runs: a saturated guardrail is rejected, not run on the caller's thread
+        profile.setRejectedPolicy(ThreadPoolRejectedPolicy.Abort);
+        pool = new Pool(
+                endpoint.getCamelContext().getExecutorServiceManager()
+                        .newThreadPool(this, "AiGuardrail[" + name + "]", profile),
+                concurrency + config.getQueueCapacity(), new Semaphore(concurrency + config.getQueueCapacity()),
+                new Semaphore(concurrency));
+    }
+
+    @Override
+    protected void doStop() throws Exception {
+        // after a graceful shutdown the admitted calls are done: shutdownNow only cuts calls on a forced stop or timeout
+        // a stopped route stays registered: calls to its tags are fatal until it starts again or is removed
+        shutdownPool();
+        super.doStop();
+    }
+
+    @Override
+    protected void doShutdown() throws Exception {
+        deregister();
+        shutdownPool();
+        super.doShutdown();
+    }
+
+    private void deregister() {
+        AiGuardrailRegistry registry = AiGuardrailRegistry.getOrCreate(getEndpoint().getCamelContext());
+        for (String tag : registeredTags) {
+            registry.remove(tag, spec);
+        }
+        registeredTags.clear();
+        spec = null;
+    }
+
+    private void shutdownPool() {
+        Pool p = pool;
+        pool = null;
+        if (p != null) {
+            // interrupts the running calls, and with virtual threads the calls waiting for their turn
+            List<Runnable> queued = getEndpoint().getCamelContext().getExecutorServiceManager().shutdownNow(p.executor());
+            if (queued != null) {
+                // complete the queued calls, so their callers fail closed now instead of after the timeout
+                for (Runnable task : queued) {
+                    if (task instanceof Future<?> future) {
+                        future.cancel(false);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * The pool of the route and its bounds. slots: admission, held by a call from its submission until it completes,
+     * running or queued (or until the caller gives up). running: held while the route runs; with platform threads the
+     * pool size already bounds it, with virtual threads a call waits for it on its own thread, which is the queue.
+     */
+    record Pool(ExecutorService executor, int capacity, Semaphore slots, Semaphore running) {
+
+        boolean isShutdown() {
+            return executor.isShutdown();
+        }
+
+        <T> Future<T> submit(Callable<T> task) {
+            if (!slots.tryAcquire()) {
+                throw new RejectedExecutionException("no free slot");
+            }
+            FutureTask<T> future = new FutureTask<>(() -> {
+                try {
+                    running.acquire();
+                } catch (InterruptedException e) {
+                    // the route stopped, or the caller gave up, while the call waited for its turn
+                    Thread.currentThread().interrupt();
+                    throw new RejectedExecutionException("stopped before the call reached the route", e);
+                }
+                try {
+                    return task.call();
+                } finally {
+                    running.release();
+                }
+            }) {
+                @Override
+                protected void done() {
+                    // once: completed, cancelled by the caller that gave up, or dropped by the pool when the route stops
+                    slots.release();
+                }
+            };
+            try {
+                executor.execute(future);
+            } catch (RejectedExecutionException e) {
+                future.cancel(false);
+                throw e;
+            }
+            return future;
+        }
+    }
+}
