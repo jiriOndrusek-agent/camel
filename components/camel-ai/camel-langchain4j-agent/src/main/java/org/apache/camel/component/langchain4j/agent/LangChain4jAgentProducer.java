@@ -48,9 +48,11 @@ import dev.langchain4j.service.tool.ToolExecutor;
 import dev.langchain4j.service.tool.ToolProvider;
 import dev.langchain4j.service.tool.ToolProviderRequest;
 import dev.langchain4j.service.tool.ToolProviderResult;
+import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.Message;
 import org.apache.camel.RuntimeCamelException;
+import org.apache.camel.StartupListener;
 import org.apache.camel.component.ai.observability.GenAiErrorSupport;
 import org.apache.camel.component.ai.observability.GenAiMessages;
 import org.apache.camel.component.ai.observability.GenAiModelResolver;
@@ -96,6 +98,9 @@ public class LangChain4jAgentProducer extends DefaultProducer {
     private Agent agent;
     private List<McpClient> materializedMcpClients;
     private ExecutorService managedToolExecutionExecutor;
+    private List<String> guardrailTags;
+    // the guardrail adapters, fixed once all routes are started (or at the first call, for a route added later)
+    private volatile RouteGuardrailsSupport.Attachment guardrailAttachment;
 
     public LangChain4jAgentProducer(LangChain4jAgentEndpoint endpoint) {
         super(endpoint);
@@ -150,11 +155,32 @@ public class LangChain4jAgentProducer extends DefaultProducer {
             }
         }
 
+        if (ObjectHelper.isNotEmpty(endpoint.getConfiguration().getGuardrailTags())) {
+            if (endpoint.getConfiguration().getAgentConfiguration() == null
+                    || endpoint.getConfiguration().getAgent() != null
+                    || endpoint.getConfiguration().getAgentFactory() != null) {
+                throw new IllegalArgumentException(
+                        "guardrailTags only works in inline agent creation mode (agentConfiguration or provider, without"
+                                                   + " agent or agentFactory)");
+            }
+            if (getEndpoint().getCamelContext().getClassResolver()
+                    .resolveClass(RouteGuardrailsSupport.REGISTRY_CLASS)
+                == null) {
+                throw new IllegalArgumentException(
+                        "guardrailTags requires camel-ai-guardrail on the classpath: add the"
+                                                   + " org.apache.camel:camel-ai-guardrail dependency");
+            }
+            guardrailTags = RouteGuardrailsSupport.parseTags(endpoint.getConfiguration().getGuardrailTags());
+        }
+
         if (endpoint.getConfiguration().getAgent() != null) {
             agent = endpoint.getConfiguration().getAgent();
         } else if (endpoint.getConfiguration().getAgentConfiguration() != null) {
             AgentConfiguration agentConfiguration = endpoint.getConfiguration().getAgentConfiguration().duplicate();
             applyEndpointToolCallingOptions(agentConfiguration, endpoint.getConfiguration());
+            if (guardrailTags != null) {
+                RouteGuardrailsSupport.attach(agentConfiguration, this::guardrailAttachment);
+            }
             rejectReservedToolName(endpoint.getConfiguration());
             resolveExecuteToolsConcurrentlyExecutor(agentConfiguration);
             agent = agentConfiguration.getChatMemoryProvider() != null
@@ -735,6 +761,21 @@ public class LangChain4jAgentProducer extends DefaultProducer {
         return null;
     }
 
+    private RouteGuardrailsSupport.Attachment guardrailAttachment() {
+        RouteGuardrailsSupport.Attachment answer = guardrailAttachment;
+        if (answer == null) {
+            synchronized (this) {
+                answer = guardrailAttachment;
+                if (answer == null) {
+                    answer = RouteGuardrailsSupport.resolve(
+                            endpoint.getCamelContext(), guardrailTags, endpoint.getAgentId(), false);
+                    guardrailAttachment = answer;
+                }
+            }
+        }
+        return answer;
+    }
+
     @Override
     protected void doStart() throws Exception {
         super.doStart();
@@ -742,6 +783,25 @@ public class LangChain4jAgentProducer extends DefaultProducer {
         agentFactory = endpoint.getConfiguration().getAgentFactory();
         if (agentFactory != null) {
             agentFactory.setCamelContext(this.endpoint.getCamelContext());
+        }
+
+        if (guardrailTags != null) {
+            // the guardrail routes may start after this route: split the tags by type once all routes are started. A
+            // route added to a running context is not checked here: its first call splits them, without failing.
+            endpoint.getCamelContext().addStartupListener(new StartupListener() {
+                @Override
+                public void onCamelContextStarted(CamelContext context, boolean alreadyStarted) {
+                    // all routes are started only in onCamelContextFullyStarted
+                }
+
+                @Override
+                public void onCamelContextFullyStarted(CamelContext context, boolean alreadyStarted) {
+                    if (isStarted()) {
+                        guardrailAttachment
+                                = RouteGuardrailsSupport.resolve(context, guardrailTags, endpoint.getAgentId(), true);
+                    }
+                }
+            });
         }
 
         // Materialize MCP clients from inline mcpServer.<name>.<property> configuration

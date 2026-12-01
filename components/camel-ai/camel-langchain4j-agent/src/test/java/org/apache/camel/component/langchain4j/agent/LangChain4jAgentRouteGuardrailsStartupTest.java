@@ -1,0 +1,135 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.camel.component.langchain4j.agent;
+
+import dev.langchain4j.data.message.AiMessage;
+import dev.langchain4j.model.chat.ChatModel;
+import dev.langchain4j.model.chat.request.ChatRequest;
+import dev.langchain4j.model.chat.response.ChatResponse;
+import org.apache.camel.CamelContext;
+import org.apache.camel.RoutesBuilder;
+import org.apache.camel.builder.RouteBuilder;
+import org.apache.camel.component.ai.guardrail.AiGuardrailConstants;
+import org.apache.camel.component.langchain4j.agent.api.AgentConfiguration;
+import org.apache.camel.component.langchain4j.agent.api.AgentWithoutMemory;
+import org.apache.camel.impl.DefaultCamelContext;
+import org.apache.camel.impl.engine.DefaultClassResolver;
+import org.junit.jupiter.api.Test;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * The guardrailTags option fails the startup when a tag has no guardrail route. The tags of one type only are in
+ * {@link LangChain4jAgentRouteGuardrailsPerTypeTest}.
+ */
+class LangChain4jAgentRouteGuardrailsStartupTest {
+
+    private static final String AGENT = "langchain4j-agent:startup?agentConfiguration=#agentConfig&guardrailTags=support";
+
+    @Test
+    void tagWithoutRouteFailsStartup() throws Exception {
+        try (CamelContext context = context(agentRoute())) {
+            assertThatThrownBy(context::start)
+                    .hasStackTraceContaining("No ai-guardrail route is registered under tag 'support'");
+        }
+    }
+
+    @Test
+    void guardrailRoutesDefinedAfterTheAgentRoute() throws Exception {
+        try (CamelContext context = context(agentRoute(), guardrailRoute("input"), guardrailRoute("output"))) {
+            context.start();
+
+            assertThat(context.createProducerTemplate().requestBody("direct:agent", "hi", String.class))
+                    .isEqualTo("guarded:answer");
+        }
+    }
+
+    @Test
+    void agentBeanIsRejected() throws Exception {
+        try (CamelContext context = new DefaultCamelContext()) {
+            context.getRegistry().bind("myAgent", new AgentWithoutMemory(new AgentConfiguration().withChatModel(model())));
+            context.addRoutes(new RouteBuilder() {
+                @Override
+                public void configure() {
+                    from("direct:agent").to("langchain4j-agent:startup?agent=#myAgent&guardrailTags=support");
+                }
+            });
+            assertThatThrownBy(context::start)
+                    .hasStackTraceContaining("guardrailTags only works in inline agent creation mode");
+        }
+    }
+
+    @Test
+    void missingGuardrailArtifactFailsStartup() throws Exception {
+        try (CamelContext context = context(agentRoute())) {
+            // as if camel-ai-guardrail, an optional dependency, were not on the classpath
+            context.setClassResolver(new DefaultClassResolver(context) {
+                @Override
+                public Class<?> resolveClass(String name) {
+                    return RouteGuardrailsSupport.REGISTRY_CLASS.equals(name) ? null : super.resolveClass(name);
+                }
+            });
+            assertThatThrownBy(context::start)
+                    .hasStackTraceContaining("guardrailTags requires camel-ai-guardrail on the classpath: add the"
+                                             + " org.apache.camel:camel-ai-guardrail dependency");
+        }
+    }
+
+    private static CamelContext context(RoutesBuilder... builders) throws Exception {
+        CamelContext context = new DefaultCamelContext();
+        context.getRegistry().bind("agentConfig", new AgentConfiguration().withChatModel(model()));
+        for (RoutesBuilder builder : builders) {
+            context.addRoutes(builder);
+        }
+        return context;
+    }
+
+    private static RoutesBuilder agentRoute() {
+        return new RouteBuilder() {
+            @Override
+            public void configure() {
+                from("direct:agent").to(AGENT);
+            }
+        };
+    }
+
+    private static RoutesBuilder guardrailRoute(String type) {
+        return new RouteBuilder() {
+            @Override
+            public void configure() {
+                if ("output".equals(type)) {
+                    from("ai-guardrail:outputCheck?type=output&tags=support")
+                            .setHeader(AiGuardrailConstants.OUTCOME, constant("rewrite"))
+                            .setBody(simple("guarded:${body}"));
+                } else {
+                    from("ai-guardrail:inputCheck?type=input&tags=support")
+                            .log("checked");
+                }
+            }
+        };
+    }
+
+    private static ChatModel model() {
+        return new ChatModel() {
+            @Override
+            public ChatResponse doChat(ChatRequest request) {
+                return ChatResponse.builder().aiMessage(AiMessage.from("answer")).build();
+            }
+        };
+    }
+}
