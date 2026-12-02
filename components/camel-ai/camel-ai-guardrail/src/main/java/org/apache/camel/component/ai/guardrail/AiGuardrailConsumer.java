@@ -26,6 +26,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.camel.CamelContext;
 import org.apache.camel.Processor;
@@ -151,7 +152,9 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
 
     /**
      * Called each time the route starts this consumer on a started context, also when a stop that timed out was
-     * aborted: the route starts the consumer again, which is still started, so {@link #doStart()} is not called.
+     * aborted: the route starts the consumer again, which is still started, so {@link #doStart()} is not called. It
+     * fires for every later route start (the consumer stays a listener of the context), never during a graceful stop:
+     * stopping and starting a route share the lock of the context.
      */
     @Override
     public void onCamelContextStarted(CamelContext context, boolean alreadyStarted) {
@@ -242,22 +245,32 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
             if (!slots.tryAcquire()) {
                 throw new RejectedExecutionException("no free slot");
             }
-            FutureTask<T> future = new FutureTask<>(() -> runInTurn(task, deadline)) {
+            // set when the call ran: it released its slot before its caller sees the result
+            AtomicBoolean ran = new AtomicBoolean();
+            FutureTask<T> future = new FutureTask<>(() -> {
+                ran.set(true);
+                try {
+                    return runInTurn(task, deadline);
+                } finally {
+                    slots.release();
+                }
+            }) {
                 @Override
                 public void run() {
-                    // the slot is released when the pool takes the task from its queue, also when its caller cancelled
-                    // it meanwhile (then it does not run): a cancelled task still in the queue keeps its slot, so the
-                    // queue never grows beyond the bound while the routes hold all threads
+                    // a call cancelled while queued does not run: its slot is released when the pool takes it from its
+                    // queue, so the queue never grows beyond the bound while the routes hold all threads
                     try {
                         super.run();
                     } finally {
-                        slots.release();
+                        if (!ran.get()) {
+                            slots.release();
+                        }
                     }
                 }
             };
             try {
                 executor.execute(future);
-            } catch (RejectedExecutionException e) {
+            } catch (Throwable e) {
                 slots.release();
                 throw e;
             }

@@ -39,7 +39,10 @@ final class CamelRouteGuardrailSupport {
     private CamelRouteGuardrailSupport() {
     }
 
-    /** The tags trimmed. A null or blank tag is rejected: in a list it is a mistake, never a separator. */
+    /**
+     * The tags trimmed, without duplicates (in order). A null or blank tag is rejected: in a list it is a mistake,
+     * never a separator.
+     */
     static List<String> checkTags(List<String> tags) {
         if (tags == null || tags.isEmpty()) {
             throw new IllegalArgumentException("At least one guardrail tag is required");
@@ -47,7 +50,7 @@ final class CamelRouteGuardrailSupport {
         if (tags.stream().anyMatch(t -> t == null || t.isBlank())) {
             throw new IllegalArgumentException("A guardrail tag must not be null or blank: " + tags);
         }
-        return tags.stream().map(String::trim).toList();
+        return tags.stream().map(String::trim).distinct().toList();
     }
 
     static Object memoryId(GuardrailRequestParams params) {

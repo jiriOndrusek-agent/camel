@@ -307,6 +307,11 @@ class CamelRouteGuardrailTest {
     }
 
     @Test
+    void duplicateTagsAreDropped() {
+        assertThat(CamelRouteGuardrailSupport.checkTags(List.of("b", " a", "b ", "a"))).containsExactly("b", "a");
+    }
+
+    @Test
     void inputThatIsNotTextFailsClosed() {
         InputGuardrailRequest request = InputGuardrailRequest.builder()
                 .userMessage(UserMessage.from(ImageContent.from("https://example.com/image.png")))

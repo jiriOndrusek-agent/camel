@@ -23,12 +23,14 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
@@ -443,6 +445,9 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
         }
         await().atMost(10, TimeUnit.SECONDS).until(() -> consumer("stubborn").getPendingExchangesSize() == 0);
         assertThat(pool.getQueue()).isEmpty();
+        // every slot is back once, also the one of the cancelled call the pool dropped from its queue
+        AiGuardrailConsumer.Pool stubborn = consumer("stubborn").getPool();
+        await().atMost(10, TimeUnit.SECONDS).until(() -> stubborn.slots().availablePermits() == stubborn.capacity());
         assertThat(run("stubborn", input, "d")).isInstanceOf(AiGuardrailResult.Success.class);
     }
 
@@ -465,6 +470,48 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @Test
+    void slotIsFreeBeforeTheCallerSeesTheResult() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            AtomicReference<Future<Object>> submitted = new AtomicReference<>();
+            CountDownLatch go = new CountDownLatch(1);
+            AtomicReference<Boolean> doneAtRelease = new AtomicReference<>();
+            Semaphore slots = new Semaphore(1) {
+                @Override
+                public void release() {
+                    doneAtRelease.set(submitted.get().isDone());
+                    super.release();
+                }
+            };
+            AiGuardrailConsumer.Pool pool = new AiGuardrailConsumer.Pool(executor, 1, slots, new Semaphore(1));
+            submitted.set(pool.submit(() -> {
+                awaitIgnoringInterrupts(go);
+                return "ok";
+            }, System.nanoTime() + TimeUnit.SECONDS.toNanos(10)));
+            go.countDown();
+            assertThat(submitted.get().get(10, TimeUnit.SECONDS)).isEqualTo("ok");
+            // a next call right after the result is never rejected for a slot still held
+            assertThat(doneAtRelease).hasValue(false);
+            assertThat(slots.availablePermits()).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
+    void failedSubmissionReleasesTheSlot() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                1, 1, 0, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), (r, e) -> {
+                    throw new IllegalStateException("broken pool");
+                });
+        executor.shutdown();
+        AiGuardrailConsumer.Pool pool = new AiGuardrailConsumer.Pool(executor, 1, new Semaphore(1), new Semaphore(1));
+        assertThatThrownBy(() -> pool.submit(() -> null, System.nanoTime() + TimeUnit.SECONDS.toNanos(10)))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(pool.slots().availablePermits()).isEqualTo(1);
     }
 
     @Test
