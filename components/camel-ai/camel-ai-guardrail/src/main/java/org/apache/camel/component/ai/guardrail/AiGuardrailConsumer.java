@@ -24,6 +24,9 @@ import java.util.concurrent.Future;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.apache.camel.Processor;
 import org.apache.camel.ShutdownRunningTask;
@@ -40,12 +43,15 @@ import org.apache.camel.util.concurrent.ThreadPoolRejectedPolicy;
  * {@code autoStartup=false}), stopped or suspended, a call to its tags is fatal instead of silently skipping it. Only a
  * shutdown (the route is removed, or the context stops) deregisters it.
  * <p>
- * The bounds are enforced by semaphores, not by the pool: with virtual threads ({@code camel.threads.virtual.enabled})
- * the Camel pool is one thread per task, bounded by its queue size only, and it would block a caller beyond it instead
- * of rejecting the call.
+ * The bounds are enforced by semaphores, not by the pool, which is unbounded: with virtual threads
+ * ({@code camel.threads.virtual.enabled}) a bounded Camel pool is one thread per task that blocks a caller beyond its
+ * bound, outside of the timeout of the call. A call holds its slot until the route really ends, also after its caller
+ * gave up.
  * <p>
- * A graceful shutdown (also a route stop) defers the stop of the consumer, so the calls already admitted finish within
- * the shutdown timeout; a new call during the shutdown is fatal.
+ * A graceful shutdown defers the stop of the consumer, so the calls already admitted finish within the shutdown
+ * timeout. A new call during a route stop is fatal; during a context stop it is admitted, as it can come from an
+ * exchange still in flight. A stop that times out and is aborted leaves the route running, and the route accepts calls
+ * again.
  *
  * @since 4.25
  */
@@ -70,7 +76,7 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
     }
 
     /**
-     * Whether a graceful shutdown (or stop) of the route has begun: new calls are fatal, the admitted ones finish.
+     * Whether a graceful stop of the route has begun: new calls are fatal, the admitted ones finish.
      */
     boolean isShuttingDown() {
         return shuttingDown;
@@ -78,8 +84,9 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
 
     @Override
     public boolean deferShutdown(ShutdownRunningTask shutdownRunningTask) {
-        // keep the pool running while the shutdown waits for the admitted calls, and refuse new ones
-        shuttingDown = true;
+        // keep the pool running while the shutdown waits for the admitted calls. A route stop refuses new calls, a
+        // context stop admits them: they can come from exchanges still in flight, which the context waits for too
+        shuttingDown = !getEndpoint().getCamelContext().isStopping();
         return true;
     }
 
@@ -142,6 +149,13 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
     }
 
     @Override
+    public void start() {
+        // a stop that timed out and was aborted starts the route again, and so this consumer that is still started
+        shuttingDown = false;
+        super.start();
+    }
+
+    @Override
     protected void doStart() throws Exception {
         super.doStart();
         shuttingDown = false;
@@ -151,9 +165,10 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
         ThreadPoolProfile profile = new ThreadPoolProfile(name);
         profile.setPoolSize(concurrency);
         profile.setMaxPoolSize(concurrency);
-        // the semaphores bound the calls: the pool only has to take every admitted one
-        profile.setMaxQueueSize(concurrency + endpoint.getQueueCapacity());
-        // never caller-runs: a saturated guardrail is rejected, not run on the caller's thread
+        // the semaphores bound the calls: the pool is unbounded (with virtual threads a bound it never reaches), so it
+        // never makes an admitted call wait or rejects it
+        profile.setMaxQueueSize(Integer.MAX_VALUE);
+        // never caller-runs: a call to a stopped pool is rejected, not run on the caller's thread
         profile.setRejectedPolicy(ThreadPoolRejectedPolicy.Abort);
         pool = new Pool(
                 endpoint.getCamelContext().getExecutorServiceManager()
@@ -204,9 +219,10 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
     }
 
     /**
-     * The pool of the route and its bounds. slots: admission, held by a call from its submission until it completes,
-     * running or queued (or until the caller gives up). running: held while the route runs; with platform threads the
-     * pool size already bounds it, with virtual threads a call waits for it on its own thread, which is the queue.
+     * The pool of the route and its bounds. slots: admission, held by a call from its submission until the route ends,
+     * also after its caller gave up, or until it is dropped before it ran. running: held while the route runs; with
+     * platform threads the pool size already bounds it, with virtual threads a call waits for it on its own thread,
+     * which is the queue.
      */
     record Pool(ExecutorService executor, int capacity, Semaphore slots, Semaphore running) {
 
@@ -214,28 +230,32 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
             return executor.isShutdown();
         }
 
-        <T> Future<T> submit(Callable<T> task) {
+        /**
+         * Submits the task, rejected at once when no slot is free. A call that does not reach the route by the deadline
+         * ({@link System#nanoTime()}) fails with a {@link TimeoutException}.
+         */
+        <T> Future<T> submit(Callable<T> task, long deadline) {
             if (!slots.tryAcquire()) {
                 throw new RejectedExecutionException("no free slot");
             }
+            // the slot is released once: by the task that ran, or when the task is dropped before it ran
+            AtomicBoolean claimed = new AtomicBoolean();
             FutureTask<T> future = new FutureTask<>(() -> {
-                try {
-                    running.acquire();
-                } catch (InterruptedException e) {
-                    // the route stopped, or the caller gave up, while the call waited for its turn
-                    Thread.currentThread().interrupt();
-                    throw new RejectedExecutionException("stopped before the call reached the route", e);
+                if (!claimed.compareAndSet(false, true)) {
+                    throw new RejectedExecutionException("dropped before the call reached the route");
                 }
                 try {
-                    return task.call();
+                    return runInTurn(task, deadline);
                 } finally {
-                    running.release();
+                    slots.release();
                 }
             }) {
                 @Override
                 protected void done() {
-                    // once: completed, cancelled by the caller that gave up, or dropped by the pool when the route stops
-                    slots.release();
+                    // cancelled by the caller that gave up, or dropped by the pool when the route stops, before it ran
+                    if (claimed.compareAndSet(false, true)) {
+                        slots.release();
+                    }
                 }
             };
             try {
@@ -245,6 +265,23 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
                 throw e;
             }
             return future;
+        }
+
+        private <T> T runInTurn(Callable<T> task, long deadline) throws Exception {
+            try {
+                if (!running.tryAcquire(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
+                    throw new TimeoutException("timed out before the call reached the route");
+                }
+            } catch (InterruptedException e) {
+                // the route stopped, or the caller gave up, while the call waited for its turn
+                Thread.currentThread().interrupt();
+                throw new RejectedExecutionException("stopped before the call reached the route", e);
+            }
+            try {
+                return task.call();
+            } finally {
+                running.release();
+            }
         }
     }
 }

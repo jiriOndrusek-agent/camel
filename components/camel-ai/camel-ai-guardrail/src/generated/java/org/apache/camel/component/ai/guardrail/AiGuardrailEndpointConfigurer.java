@@ -37,7 +37,7 @@ public class AiGuardrailEndpointConfigurer extends PropertyConfigurerSupport imp
         case "queuecapacity":
         case "queueCapacity": target.setQueueCapacity(property(camelContext, int.class, value)); return true;
         case "tags": target.setTags(property(camelContext, java.lang.String.class, value)); return true;
-        case "timeout": target.setTimeout(property(camelContext, long.class, value)); return true;
+        case "timeout": target.setTimeout(property(camelContext, java.time.Duration.class, value).toMillis()); return true;
         case "type": target.setType(property(camelContext, org.apache.camel.component.ai.guardrail.AiGuardrailType.class, value)); return true;
         default: return false;
         }

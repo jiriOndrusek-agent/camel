@@ -71,9 +71,9 @@ public class AiGuardrailEndpoint extends DefaultEndpoint {
               defaultValue = "false")
     private boolean implicitSuccess;
 
-    @UriParam(description = "How long, in milliseconds, a call waits for the route, time in the queue included. A"
-                            + " timeout rejects the text (fatal).",
-              defaultValue = "30000")
+    @UriParam(description = "How long a call waits for the route, time in the queue included, in milliseconds or as a"
+                            + " duration such as 30s. A timeout rejects the text (fatal).",
+              defaultValue = "30000", javaType = "java.time.Duration")
     private long timeout = 30000;
 
     @UriParam(label = "advanced", description = "Number of calls the route runs in parallel.", defaultValue = "4")

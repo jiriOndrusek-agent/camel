@@ -130,8 +130,9 @@ public interface AiGuardrailEndpointBuilderFactory {
             return this;
         }
         /**
-         * How long, in milliseconds, a call waits for the route, time in the
-         * queue included. A timeout rejects the text (fatal).
+         * How long a call waits for the route, time in the queue included, in
+         * milliseconds or as a duration such as 30s. A timeout rejects the text
+         * (fatal).
          * 
          * The option is a: <code>long</code> type.
          * 
@@ -146,8 +147,9 @@ public interface AiGuardrailEndpointBuilderFactory {
             return this;
         }
         /**
-         * How long, in milliseconds, a call waits for the route, time in the
-         * queue included. A timeout rejects the text (fatal).
+         * How long a call waits for the route, time in the queue included, in
+         * milliseconds or as a duration such as 30s. A timeout rejects the text
+         * (fatal).
          * 
          * The option will be converted to a <code>long</code> type.
          * 

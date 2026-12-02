@@ -56,7 +56,21 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
     private final CountDownLatch stoppingRelease = new CountDownLatch(1);
     private final CountDownLatch drainingEntered = new CountDownLatch(1);
     private final CountDownLatch drainingRelease = new CountDownLatch(1);
+    private final CountDownLatch stubbornRelease = new CountDownLatch(1);
+    private final CountDownLatch queueRelease = new CountDownLatch(1);
     private final AtomicInteger flakyCalls = new AtomicInteger();
+
+    // ignores the interrupt of the caller that gave up, as a blocking client call can
+    private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+        while (latch.getCount() > 0 && System.nanoTime() < deadline) {
+            try {
+                latch.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                // ignored on purpose
+            }
+        }
+    }
 
     // fails every first attempt, so the first redelivery succeeds
     private Processor flaky() {
@@ -177,6 +191,7 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
                         .setHeader(OUTCOME, constant("success"));
                 in("unknown").setHeader(OUTCOME, constant("allow"));
                 from("ai-guardrail:retry?type=output&tags=retry").setHeader(OUTCOME, constant("retry"));
+                from("ai-guardrail:reprompt?type=output&tags=reprompt").setHeader(OUTCOME, constant("reprompt"));
                 from("ai-guardrail:context?type=output&tags=context")
                         .setHeader(OUTCOME, constant("rewrite"))
                         .setBody(simple("${exchangeProperty.CamelAiGuardrailType}|${exchangeProperty.CamelAiGuardrailName}"
@@ -218,6 +233,15 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
                             stoppingEntered.countDown();
                             stoppingRelease.await(10, TimeUnit.SECONDS);
                         });
+                // one thread, one queued call, a short timeout: a timed out call that ignores the interrupt
+                in("stubborn", "&concurrency=1&queueCapacity=1&timeout=300")
+                        .process(e -> awaitIgnoringInterrupts(stubbornRelease))
+                        .setHeader(OUTCOME, constant("success"));
+                // one thread, one queued call: the queued call times out while the first one still runs, after its
+                // caller gave up
+                in("queue-time", "&concurrency=1&queueCapacity=1&timeout=1000")
+                        .process(e -> awaitIgnoringInterrupts(queueRelease))
+                        .setHeader(OUTCOME, constant("success"));
                 in("draining", "&timeout=60000").routeId("draining")
                         .process(e -> {
                             drainingEntered.countDown();
@@ -320,6 +344,7 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
             "slow, input, Guardrail 'slow' timed out after 200 ms, -",
             "unknown, input, Guardrail 'unknown' returned the unsupported outcome 'allow', -",
             "retry, output, Guardrail 'retry' returned the unsupported outcome 'retry', -",
+            "reprompt, output, Guardrail 'reprompt' returned the unsupported outcome 'reprompt', -",
             "null-outcome, input, Guardrail 'null-outcome' returned a blank outcome, -",
             "blank-outcome, input, Guardrail 'blank-outcome' returned a blank outcome, -",
             "rollback, input, Guardrail 'rollback' was marked rollback only, -",
@@ -373,6 +398,39 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
         assertFatalMessage(rejected, "Guardrail 'busy' was rejected (too many calls)");
         assertThat(first.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
         assertThat(queued.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    @Test
+    void timedOutCallKeepsItsSlotUntilTheRouteEnds() throws Exception {
+        try {
+            // times out, but the route ignores the interrupt and still runs
+            assertFatalMessage(run("stubborn", input, "a"), "Guardrail 'stubborn' timed out after 300 ms");
+            assertThat(consumer("stubborn").getPendingExchangesSize()).isEqualTo(1);
+            CompletableFuture<AiGuardrailResult> queued = CompletableFuture.supplyAsync(() -> run("stubborn", input, "b"));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> consumer("stubborn").getPendingExchangesSize() == 2);
+            // the running call and the queued one use the whole capacity: a third call is rejected at once
+            assertFatalMessage(run("stubborn", input, "c"), "Guardrail 'stubborn' was rejected (too many calls)");
+            assertFatalMessage(queued.get(10, TimeUnit.SECONDS), "Guardrail 'stubborn' timed out after 300 ms");
+        } finally {
+            stubbornRelease.countDown();
+        }
+        await().atMost(10, TimeUnit.SECONDS).until(() -> consumer("stubborn").getPendingExchangesSize() == 0);
+    }
+
+    @Test
+    void queueTimeCountsIntoTheTimeout() throws Exception {
+        CompletableFuture<AiGuardrailResult> first = CompletableFuture.supplyAsync(() -> run("queue-time", input, "a"));
+        try {
+            await().atMost(10, TimeUnit.SECONDS).until(() -> consumer("queue-time").getPendingExchangesSize() == 1);
+            // queued behind the first call, which runs longer than the timeout: the queued call times out on time,
+            // not once it reaches the route
+            CompletableFuture<AiGuardrailResult> queued
+                    = CompletableFuture.supplyAsync(() -> run("queue-time", input, "b"));
+            assertFatalMessage(queued.get(5, TimeUnit.SECONDS), "Guardrail 'queue-time' timed out after 1000 ms");
+            assertFatalMessage(first.get(10, TimeUnit.SECONDS), "Guardrail 'queue-time' timed out after 1000 ms");
+        } finally {
+            queueRelease.countDown();
+        }
     }
 
     @Test
@@ -515,6 +573,53 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
         } finally {
             drainingRelease.countDown();
         }
+    }
+
+    @Test
+    void abortedStopKeepsTheRouteRunning() throws Exception {
+        CompletableFuture<AiGuardrailResult> running = CompletableFuture.supplyAsync(() -> run("draining", input, "a"));
+        try {
+            assertThat(drainingEntered.await(10, TimeUnit.SECONDS)).isTrue();
+            // the stop times out on the admitted call and is aborted: the route stays started
+            assertThat(context.getRouteController().stopRoute("draining", 1, TimeUnit.SECONDS, true)).isFalse();
+            assertThat(context.getRouteController().getRouteStatus("draining").isStarted()).isTrue();
+        } finally {
+            drainingRelease.countDown();
+        }
+        assertThat(running.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
+        assertThat(run("draining", input, "b")).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    @Test
+    void gracefulContextStopAdmitsTheCallsOfTheInflightExchanges() throws Exception {
+        AiGuardrailConsumer consumer = consumer("draining");
+        CompletableFuture<AiGuardrailResult> running = CompletableFuture.supplyAsync(() -> run("draining", input, "a"));
+        try {
+            assertThat(drainingEntered.await(10, TimeUnit.SECONDS)).isTrue();
+            CompletableFuture<Void> stop = CompletableFuture.runAsync(context::stop);
+            // the context waits for the admitted call: an exchange still in flight can call the guardrail meanwhile
+            await().atMost(10, TimeUnit.SECONDS).until(context::isStopping);
+            CompletableFuture<AiGuardrailResult> late = CompletableFuture.supplyAsync(() -> run("draining", input, "b"));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> consumer.getPendingExchangesSize() == 2);
+            assertThat(stop).isNotDone();
+
+            drainingRelease.countDown();
+            assertThat(running.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
+            assertThat(late.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
+            stop.get(30, TimeUnit.SECONDS);
+            // once stopped, a call fails closed
+            assertThat(run("draining", input, "c")).isInstanceOf(AiGuardrailResult.Fatal.class);
+        } finally {
+            drainingRelease.countDown();
+        }
+    }
+
+    @Test
+    void timeoutAcceptsADuration() {
+        assertThat(context.getEndpoint("ai-guardrail:duration?type=input&tags=duration&timeout=2s", AiGuardrailEndpoint.class)
+                .getTimeout()).isEqualTo(2000);
+        assertThat(context.getEndpoint("ai-guardrail:millis?type=input&tags=millis&timeout=1500", AiGuardrailEndpoint.class)
+                .getTimeout()).isEqualTo(1500);
     }
 
     @Test

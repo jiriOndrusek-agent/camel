@@ -104,6 +104,9 @@ public final class AiGuardrailExecutor {
         if (pool == null || !consumer.isRunAllowed() || consumer.isSuspendingOrSuspended() || consumer.isShuttingDown()) {
             return fatal(name, "is not running", null);
         }
+        // the timeout counts from here: the wait for a free thread is part of it
+        long timeout = consumer.getEndpoint().getTimeout();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
         Exchange exchange = consumer.getEndpoint().createExchange(ExchangePattern.InOut);
         exchange.getMessage().setBody(request.text());
         exchange.setProperty(AiGuardrailConstants.TYPE, spec.getType().name());
@@ -117,15 +120,14 @@ public final class AiGuardrailExecutor {
             future = pool.submit(() -> {
                 consumer.getProcessor().process(exchange);
                 return null;
-            });
+            }, deadline);
         } catch (RejectedExecutionException e) {
             return pool.isShutdown()
                     ? fatal(name, "was stopped", e)
                     : fatal(name, "was rejected (too many calls)", e);
         }
-        long timeout = consumer.getEndpoint().getTimeout();
         try {
-            future.get(timeout, TimeUnit.MILLISECONDS);
+            future.get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             future.cancel(true);
             return fatal(name, "timed out after " + timeout + " ms", e);
@@ -137,7 +139,10 @@ public final class AiGuardrailExecutor {
             // the route stopped while the call was queued
             return fatal(name, "was stopped", e);
         } catch (ExecutionException e) {
-            // with virtual threads a call waiting for its turn is interrupted when the route stops
+            // with virtual threads a call waiting for its turn is interrupted when the route stops, or times out
+            if (e.getCause() instanceof TimeoutException) {
+                return fatal(name, "timed out after " + timeout + " ms", e.getCause());
+            }
             return e.getCause() instanceof RejectedExecutionException
                     ? fatal(name, "was stopped", e.getCause())
                     : fatal(name, "failed", e.getCause());

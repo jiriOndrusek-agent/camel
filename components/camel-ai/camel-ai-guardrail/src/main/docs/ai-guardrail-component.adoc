@@ -118,17 +118,21 @@ These reject the text (fatal):
 * no outcome, unless `implicitSuccess=true`;
 * a blank, `null` or unknown outcome (`retry` and `reprompt` are not supported yet);
 * `rewrite` without a body;
-* a route exception, or a timeout (`timeout`, default 30 seconds, time in the queue included);
+* a route exception, or a timeout (`timeout`, default 30 seconds, as millis or a duration such as `10s`, time in the
+  queue included);
 * an exception handled by the error handler (`onException` with `handled(true)`, dead letter channel), whatever the
   outcome;
 * an exchange marked rollback only, whatever the outcome;
 * with `implicitSuccess=true` and no outcome: an exception the route continued or caught (`doCatch`), a failure a
   redelivery recovered, or a circuit breaker call that did not succeed;
-* a call rejected because the route is saturated (`concurrency` running, `queueCapacity` waiting);
+* a call rejected because the route is saturated (`concurrency` running, `queueCapacity` waiting). A call that timed
+  out keeps its place until the route really ends, also with virtual threads;
 * a route not started (also `autoStartup=false`), stopped or suspended, until it starts;
 * a tag of the call with no route of the type of the call.
 
-A graceful stop of a route lets the calls already admitted finish; a new call meanwhile is fatal. The message of a
+A graceful stop of a route lets the calls already admitted finish; a new call meanwhile is fatal. If the stop times
+out and is aborted, the route keeps running and accepts calls again. A graceful stop of the context also admits new
+calls until the route is stopped, so the exchanges still in flight can complete. The message of a
 fatal names the guardrail, never the exception text, and the component never logs the checked text.
 
 === Using the guardrails with LangChain4j

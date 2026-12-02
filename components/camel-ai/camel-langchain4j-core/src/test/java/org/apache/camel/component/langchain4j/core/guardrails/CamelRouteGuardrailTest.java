@@ -286,6 +286,20 @@ class CamelRouteGuardrailTest {
     }
 
     @Test
+    void tagsAreTrimmedAndBlankTagsDropped() {
+        InputGuardrailRequest request = InputGuardrailRequest.builder()
+                .userMessage(UserMessage.from("hello"))
+                .commonParams(params())
+                .build();
+        InputGuardrailResult result
+                = new CamelRouteInputGuardrail(context, List.of(" support ", " ")).validate(request);
+        assertThat(result.result()).isEqualTo(GuardrailResult.Result.SUCCESS);
+        assertThatThrownBy(() -> new CamelRouteOutputGuardrail(context, List.of(" ", "")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("At least one guardrail tag is required");
+    }
+
+    @Test
     void inputThatIsNotTextFailsClosed() {
         InputGuardrailRequest request = InputGuardrailRequest.builder()
                 .userMessage(UserMessage.from(ImageContent.from("https://example.com/image.png")))
