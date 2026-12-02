@@ -126,7 +126,7 @@ These reject the text (fatal):
 * with `implicitSuccess=true` and no outcome: an exception the route continued or caught (`doCatch`), a failure a
   redelivery recovered, or a circuit breaker call that did not succeed;
 * a call rejected because the route is saturated (`concurrency` running, `queueCapacity` waiting). A call that timed
-  out keeps its place until the route really ends, also with virtual threads;
+  out keeps its place until the route really ends, or while it still waits in the queue, also with virtual threads;
 * a route not started (also `autoStartup=false`), stopped or suspended, until it starts;
 * a tag of the call with no route of the type of the call.
 

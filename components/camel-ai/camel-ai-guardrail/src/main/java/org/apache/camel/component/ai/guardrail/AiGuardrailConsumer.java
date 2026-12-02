@@ -26,10 +26,11 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.AtomicBoolean;
 
+import org.apache.camel.CamelContext;
 import org.apache.camel.Processor;
 import org.apache.camel.ShutdownRunningTask;
+import org.apache.camel.StartupListener;
 import org.apache.camel.spi.ShutdownAware;
 import org.apache.camel.spi.ThreadPoolProfile;
 import org.apache.camel.support.DefaultConsumer;
@@ -46,7 +47,7 @@ import org.apache.camel.util.concurrent.ThreadPoolRejectedPolicy;
  * The bounds are enforced by semaphores, not by the pool, which is unbounded: with virtual threads
  * ({@code camel.threads.virtual.enabled}) a bounded Camel pool is one thread per task that blocks a caller beyond its
  * bound, outside of the timeout of the call. A call holds its slot until the route really ends, also after its caller
- * gave up.
+ * gave up, and a queued call until the pool drops it from its queue, so the queue never grows beyond the bound.
  * <p>
  * A graceful shutdown defers the stop of the consumer, so the calls already admitted finish within the shutdown
  * timeout. A new call during a route stop is fatal; during a context stop it is admitted, as it can come from an
@@ -55,7 +56,7 @@ import org.apache.camel.util.concurrent.ThreadPoolRejectedPolicy;
  *
  * @since 4.25
  */
-public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAware {
+public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAware, StartupListener {
 
     private volatile Pool pool;
     private volatile boolean shuttingDown;
@@ -148,16 +149,19 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
         }
     }
 
+    /**
+     * Called each time the route starts this consumer on a started context, also when a stop that timed out was
+     * aborted: the route starts the consumer again, which is still started, so {@link #doStart()} is not called.
+     */
     @Override
-    public void start() {
-        // a stop that timed out and was aborted starts the route again, and so this consumer that is still started
+    public void onCamelContextStarted(CamelContext context, boolean alreadyStarted) {
         shuttingDown = false;
-        super.start();
     }
 
     @Override
     protected void doStart() throws Exception {
         super.doStart();
+        // on a context start, onCamelContextStarted is called only once all routes started
         shuttingDown = false;
         AiGuardrailEndpoint endpoint = getEndpoint();
         String name = endpoint.getName();
@@ -220,9 +224,9 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
 
     /**
      * The pool of the route and its bounds. slots: admission, held by a call from its submission until the route ends,
-     * also after its caller gave up, or until it is dropped before it ran. running: held while the route runs; with
-     * platform threads the pool size already bounds it, with virtual threads a call waits for it on its own thread,
-     * which is the queue.
+     * also after its caller gave up, or until the pool drops it from its queue when it was cancelled before it ran.
+     * running: held while the route runs; with platform threads the pool size already bounds it, with virtual threads a
+     * call waits for it on its own thread, which is the queue.
      */
     record Pool(ExecutorService executor, int capacity, Semaphore slots, Semaphore running) {
 
@@ -238,22 +242,15 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
             if (!slots.tryAcquire()) {
                 throw new RejectedExecutionException("no free slot");
             }
-            // the slot is released once: by the task that ran, or when the task is dropped before it ran
-            AtomicBoolean claimed = new AtomicBoolean();
-            FutureTask<T> future = new FutureTask<>(() -> {
-                if (!claimed.compareAndSet(false, true)) {
-                    throw new RejectedExecutionException("dropped before the call reached the route");
-                }
-                try {
-                    return runInTurn(task, deadline);
-                } finally {
-                    slots.release();
-                }
-            }) {
+            FutureTask<T> future = new FutureTask<>(() -> runInTurn(task, deadline)) {
                 @Override
-                protected void done() {
-                    // cancelled by the caller that gave up, or dropped by the pool when the route stops, before it ran
-                    if (claimed.compareAndSet(false, true)) {
+                public void run() {
+                    // the slot is released when the pool takes the task from its queue, also when its caller cancelled
+                    // it meanwhile (then it does not run): a cancelled task still in the queue keeps its slot, so the
+                    // queue never grows beyond the bound while the routes hold all threads
+                    try {
+                        super.run();
+                    } finally {
                         slots.release();
                     }
                 }
@@ -261,7 +258,7 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
             try {
                 executor.execute(future);
             } catch (RejectedExecutionException e) {
-                future.cancel(false);
+                slots.release();
                 throw e;
             }
             return future;
@@ -269,8 +266,10 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
 
         private <T> T runInTurn(Callable<T> task, long deadline) throws Exception {
             try {
-                if (!running.tryAcquire(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) {
-                    throw new TimeoutException("timed out before the call reached the route");
+                // the deadline first: a late call never starts the route, also when a thread is free
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0 || !running.tryAcquire(remaining, TimeUnit.NANOSECONDS)) {
+                    throw new AdmissionTimeoutException();
                 }
             } catch (InterruptedException e) {
                 // the route stopped, or the caller gave up, while the call waited for its turn
@@ -282,6 +281,15 @@ public class AiGuardrailConsumer extends DefaultConsumer implements ShutdownAwar
             } finally {
                 running.release();
             }
+        }
+    }
+
+    /**
+     * The call did not reach the route by its deadline; a {@link TimeoutException} of the route itself is a failure.
+     */
+    static final class AdmissionTimeoutException extends TimeoutException {
+        AdmissionTimeoutException() {
+            super("timed out before the call reached the route");
         }
     }
 }

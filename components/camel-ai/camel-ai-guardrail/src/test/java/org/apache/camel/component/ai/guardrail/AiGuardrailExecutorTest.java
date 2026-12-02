@@ -20,8 +20,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 
@@ -113,6 +119,8 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
                 from("ai-guardrail:fatal?type=output&tags=fatal")
                         .setHeader(OUTCOME, constant("Fatal")).setHeader(MESSAGE, constant("Answer is fatal"));
                 in("error").throwException(new IllegalStateException("backend down"));
+                // a timeout of the route itself is a failure, not the timeout of the call
+                in("route-timeout").throwException(new TimeoutException("backend timed out"));
 
                 // a handled or continued exception fails closed, also with implicitSuccess and whatever the outcome
                 in("handled", "&implicitSuccess=true").onException(Exception.class).handled(true).end()
@@ -325,6 +333,7 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
             "no-outcome, input, Guardrail 'no-outcome' returned no outcome, -",
             "rewrite-no-body, input, Guardrail 'rewrite-no-body' returned rewrite without a body, -",
             "error, input, Guardrail 'error' failed, backend down",
+            "route-timeout, input, Guardrail 'route-timeout' failed, backend timed out",
             "handled, input, -, backend down",
             "dlc, input, -, backend down",
             "caught, input, -, -",
@@ -415,6 +424,47 @@ class AiGuardrailExecutorTest extends CamelTestSupport {
             stubbornRelease.countDown();
         }
         await().atMost(10, TimeUnit.SECONDS).until(() -> consumer("stubborn").getPendingExchangesSize() == 0);
+    }
+
+    @Test
+    void timedOutQueuedCallsDoNotPileUpInThePool() throws Exception {
+        ThreadPoolExecutor pool = (ThreadPoolExecutor) consumer("stubborn").getPool().executor();
+        try {
+            // the route ignores the interrupt and holds the only thread
+            assertFatalMessage(run("stubborn", input, "a"), "Guardrail 'stubborn' timed out after 300 ms");
+            // a queued call that timed out stays in the queue while the thread is held: it keeps its slot
+            assertFatalMessage(run("stubborn", input, "b"), "Guardrail 'stubborn' timed out after 300 ms");
+            for (int i = 0; i < 3; i++) {
+                assertFatalMessage(run("stubborn", input, "c"), "Guardrail 'stubborn' was rejected (too many calls)");
+            }
+            assertThat(pool.getQueue()).hasSize(1);
+        } finally {
+            stubbornRelease.countDown();
+        }
+        await().atMost(10, TimeUnit.SECONDS).until(() -> consumer("stubborn").getPendingExchangesSize() == 0);
+        assertThat(pool.getQueue()).isEmpty();
+        assertThat(run("stubborn", input, "d")).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    @Test
+    void lateCallNeverStartsTheRoute() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try {
+            AiGuardrailConsumer.Pool pool
+                    = new AiGuardrailConsumer.Pool(executor, 1, new Semaphore(1), new Semaphore(1));
+            AtomicBoolean called = new AtomicBoolean();
+            // a free thread, but the deadline has passed
+            Future<Object> future = pool.submit(() -> {
+                called.set(true);
+                return null;
+            }, System.nanoTime() - 1);
+            assertThatThrownBy(() -> future.get(10, TimeUnit.SECONDS))
+                    .hasCauseInstanceOf(AiGuardrailConsumer.AdmissionTimeoutException.class);
+            assertThat(called).isFalse();
+            assertThat(pool.slots().availablePermits()).isEqualTo(1);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     @Test

@@ -140,7 +140,7 @@ public final class AiGuardrailExecutor {
             return fatal(name, "was stopped", e);
         } catch (ExecutionException e) {
             // with virtual threads a call waiting for its turn is interrupted when the route stops, or times out
-            if (e.getCause() instanceof TimeoutException) {
+            if (e.getCause() instanceof AiGuardrailConsumer.AdmissionTimeoutException) {
                 return fatal(name, "timed out after " + timeout + " ms", e.getCause());
             }
             return e.getCause() instanceof RejectedExecutionException

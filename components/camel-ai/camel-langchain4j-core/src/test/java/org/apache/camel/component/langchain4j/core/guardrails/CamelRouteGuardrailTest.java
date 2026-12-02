@@ -17,6 +17,7 @@
 package org.apache.camel.component.langchain4j.core.guardrails;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -286,15 +287,21 @@ class CamelRouteGuardrailTest {
     }
 
     @Test
-    void tagsAreTrimmedAndBlankTagsDropped() {
+    void tagsAreTrimmedAndBlankTagsRejected() {
         InputGuardrailRequest request = InputGuardrailRequest.builder()
                 .userMessage(UserMessage.from("hello"))
                 .commonParams(params())
                 .build();
         InputGuardrailResult result
-                = new CamelRouteInputGuardrail(context, List.of(" support ", " ")).validate(request);
+                = new CamelRouteInputGuardrail(context, List.of(" support ")).validate(request);
         assertThat(result.result()).isEqualTo(GuardrailResult.Result.SUCCESS);
-        assertThatThrownBy(() -> new CamelRouteOutputGuardrail(context, List.of(" ", "")))
+        assertThatThrownBy(() -> new CamelRouteInputGuardrail(context, List.of("support", " ")))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A guardrail tag must not be null or blank: [support,  ]");
+        assertThatThrownBy(() -> new CamelRouteOutputGuardrail(context, Arrays.asList("support", null)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage("A guardrail tag must not be null or blank: [support, null]");
+        assertThatThrownBy(() -> new CamelRouteOutputGuardrail(context, List.of()))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessage("At least one guardrail tag is required");
     }

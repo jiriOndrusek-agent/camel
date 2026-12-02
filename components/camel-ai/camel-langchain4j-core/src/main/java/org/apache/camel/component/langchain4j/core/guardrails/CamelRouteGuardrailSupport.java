@@ -20,7 +20,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
 import dev.langchain4j.data.message.ChatMessage;
 import dev.langchain4j.data.message.UserMessage;
@@ -40,15 +39,15 @@ final class CamelRouteGuardrailSupport {
     private CamelRouteGuardrailSupport() {
     }
 
-    /** The tags trimmed, without blank ones. */
+    /** The tags trimmed. A null or blank tag is rejected: in a list it is a mistake, never a separator. */
     static List<String> checkTags(List<String> tags) {
-        List<String> trimmed = tags == null
-                ? List.of()
-                : tags.stream().filter(Objects::nonNull).map(String::trim).filter(t -> !t.isEmpty()).toList();
-        if (trimmed.isEmpty()) {
+        if (tags == null || tags.isEmpty()) {
             throw new IllegalArgumentException("At least one guardrail tag is required");
         }
-        return trimmed;
+        if (tags.stream().anyMatch(t -> t == null || t.isBlank())) {
+            throw new IllegalArgumentException("A guardrail tag must not be null or blank: " + tags);
+        }
+        return tags.stream().map(String::trim).toList();
     }
 
     static Object memoryId(GuardrailRequestParams params) {
