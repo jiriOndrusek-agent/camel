@@ -1,0 +1,556 @@
+/*
+ * Licensed to the Apache Software Foundation (ASF) under one or more
+ * contributor license agreements.  See the NOTICE file distributed with
+ * this work for additional information regarding copyright ownership.
+ * The ASF licenses this file to You under the Apache License, Version 2.0
+ * (the "License"); you may not use this file except in compliance with
+ * the License.  You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.camel.component.ai.guardrail;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+
+import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import org.apache.camel.Exchange;
+import org.apache.camel.Processor;
+import org.apache.camel.builder.RouteBuilder;
+import org.apache.camel.component.mock.MockEndpoint;
+import org.apache.camel.model.RouteDefinition;
+import org.apache.camel.spi.Registry;
+import org.apache.camel.test.junit6.CamelTestSupport;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+import static org.apache.camel.component.ai.guardrail.AiGuardrailConstants.MESSAGE;
+import static org.apache.camel.component.ai.guardrail.AiGuardrailConstants.OUTCOME;
+import static org.apache.camel.component.ai.guardrail.AiGuardrailType.input;
+import static org.apache.camel.component.ai.guardrail.AiGuardrailType.output;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.awaitility.Awaitility.await;
+
+class AiGuardrailExecutorTest extends CamelTestSupport {
+
+    private final CountDownLatch busyEntered = new CountDownLatch(1);
+    private final CountDownLatch busyRelease = new CountDownLatch(1);
+    private final CountDownLatch stoppingEntered = new CountDownLatch(1);
+    private final CountDownLatch stoppingRelease = new CountDownLatch(1);
+    private final CountDownLatch drainingEntered = new CountDownLatch(1);
+    private final CountDownLatch drainingRelease = new CountDownLatch(1);
+    private final AtomicInteger flakyCalls = new AtomicInteger();
+
+    // fails every first attempt, so the first redelivery succeeds
+    private Processor flaky() {
+        return e -> {
+            if (flakyCalls.getAndIncrement() % 2 == 0) {
+                throw new IllegalStateException("flaky backend");
+            }
+        };
+    }
+
+    @Override
+    protected void bindToRegistry(Registry registry) {
+        CircuitBreaker open = CircuitBreaker.ofDefaults("open");
+        open.transitionToForcedOpenState();
+        registry.bind("openBreaker", open);
+    }
+
+    @Override
+    protected RouteBuilder createRouteBuilder() {
+        return new RouteBuilder() {
+            // a guardrail route named as its only tag
+            private RouteDefinition in(String tag, String options) {
+                return from("ai-guardrail:" + tag + "?type=input&tags=" + tag + options);
+            }
+
+            private RouteDefinition in(String tag) {
+                return in(tag, "");
+            }
+
+            @Override
+            public void configure() {
+                in("pass").routeId("pass").setHeader(OUTCOME, constant("success"));
+                in("no-outcome").log("checked");
+                in("implicit", "&implicitSuccess=true").log("checked");
+                // a body change with no outcome is not a rewrite
+                in("http", "&implicitSuccess=true").setBody(constant("{\"status\":200}"));
+                in("rewrite").setHeader(OUTCOME, constant("rewrite")).transform(body().convertToString().append("!"));
+                in("rewrite-no-body").setHeader(OUTCOME, constant("rewrite")).setBody(constant(null));
+                in("failure").setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("SSN is not allowed"));
+                from("ai-guardrail:fatal?type=output&tags=fatal")
+                        .setHeader(OUTCOME, constant("Fatal")).setHeader(MESSAGE, constant("Answer is fatal"));
+                in("error").throwException(new IllegalStateException("backend down"));
+
+                // a handled or continued exception fails closed, also with implicitSuccess and whatever the outcome
+                in("handled", "&implicitSuccess=true").onException(Exception.class).handled(true).end()
+                        .throwException(new IllegalStateException("backend down"));
+                in("dlc", "&implicitSuccess=true").errorHandler(deadLetterChannel("mock:dlc"))
+                        .throwException(new IllegalStateException("backend down"));
+                in("caught", "&implicitSuccess=true")
+                        .doTry().throwException(new IllegalStateException("backend down"))
+                        .doCatch(Exception.class).log("ignored").end();
+                in("handled-failure").onException(Exception.class).handled(true)
+                        .setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("backend down, rejected")).end()
+                        .throwException(new IllegalStateException("backend down"));
+                in("success-handled").onException(Exception.class).handled(true).end()
+                        .setHeader(OUTCOME, constant("success")).throwException(new IllegalStateException("backend down"));
+                in("success-dlc").errorHandler(deadLetterChannel("mock:dlc"))
+                        .setHeader(OUTCOME, constant("success")).throwException(new IllegalStateException("backend down"));
+                // doCatch turns an exception into an outcome
+                in("caught-failure")
+                        .doTry().throwException(new IllegalStateException("backend down"))
+                        .doCatch(Exception.class)
+                        .setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("backend down, rejected"))
+                        .end();
+                in("handled-dropped", "&implicitSuccess=true")
+                        .onException(Exception.class).handled(true).removeProperty(Exchange.EXCEPTION_CAUGHT).end()
+                        .throwException(new IllegalStateException("backend down"));
+                in("continued", "&implicitSuccess=true").onException(Exception.class).continued(true).end()
+                        .throwException(new IllegalStateException("backend down"));
+
+                // never started: registered, so its tag fails closed until it starts
+                in("lazy").routeId("lazy").autoStartup(false).setHeader(OUTCOME, constant("success"));
+                from("ai-guardrail:eager?type=input&tags=lazy").setHeader(OUTCOME, constant("success"));
+
+                // redeliveries: a recovered failure looks like a handled one, so only an explicit outcome passes
+                in("redelivered", "&implicitSuccess=true")
+                        .errorHandler(defaultErrorHandler().maximumRedeliveries(2).redeliveryDelay(0)).process(flaky());
+                in("redelivered-dlc", "&implicitSuccess=true")
+                        .errorHandler(deadLetterChannel("mock:dlc").maximumRedeliveries(2).redeliveryDelay(0))
+                        .process(flaky());
+                in("redelivered-success").errorHandler(defaultErrorHandler().maximumRedeliveries(2).redeliveryDelay(0))
+                        .process(flaky()).setHeader(OUTCOME, constant("success"));
+                in("redelivered-dlc-success")
+                        .errorHandler(deadLetterChannel("mock:dlc").maximumRedeliveries(2).redeliveryDelay(0))
+                        .process(flaky()).setHeader(OUTCOME, constant("success"));
+                in("exhausted", "&implicitSuccess=true")
+                        .onException(Exception.class).maximumRedeliveries(2).redeliveryDelay(0).handled(true).end()
+                        .throwException(new IllegalStateException("backend down"));
+                in("dlc-exhausted", "&implicitSuccess=true")
+                        .errorHandler(deadLetterChannel("mock:dlc").maximumRedeliveries(2).redeliveryDelay(0))
+                        .throwException(new IllegalStateException("backend down"));
+                // a redelivery succeeds, then a later step fails and is handled, or the other way round
+                in("redelivered-caught", "&implicitSuccess=true")
+                        .errorHandler(defaultErrorHandler().maximumRedeliveries(2).redeliveryDelay(0)).process(flaky())
+                        .doTry().throwException(new IllegalArgumentException("backend down"))
+                        .doCatch(Exception.class).log("ignored").end();
+                in("redelivered-handled", "&implicitSuccess=true")
+                        .errorHandler(defaultErrorHandler().maximumRedeliveries(2).redeliveryDelay(0))
+                        .onException(IllegalArgumentException.class).maximumRedeliveries(0).handled(true).end()
+                        .process(flaky()).throwException(new IllegalArgumentException("backend down"));
+                in("caught-redelivered", "&implicitSuccess=true")
+                        .errorHandler(defaultErrorHandler().maximumRedeliveries(2).redeliveryDelay(0))
+                        .doTry().throwException(new IllegalArgumentException("backend down"))
+                        .doCatch(Exception.class).log("ignored").end()
+                        .process(flaky());
+                in("redelivered-failure")
+                        .onException(Exception.class).maximumRedeliveries(2).redeliveryDelay(0).handled(true)
+                        .setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("backend down, rejected")).end()
+                        .throwException(new IllegalStateException("backend down"));
+
+                in("slow", "&timeout=200").delay(10000).syncDelayed();
+                // one thread, one queued call: a third call is rejected
+                in("busy", "&concurrency=1&queueCapacity=1")
+                        .process(e -> {
+                            busyEntered.countDown();
+                            busyRelease.await(10, TimeUnit.SECONDS);
+                        })
+                        .setHeader(OUTCOME, constant("success"));
+                in("unknown").setHeader(OUTCOME, constant("allow"));
+                from("ai-guardrail:retry?type=output&tags=retry").setHeader(OUTCOME, constant("retry"));
+                from("ai-guardrail:context?type=output&tags=context")
+                        .setHeader(OUTCOME, constant("rewrite"))
+                        .setBody(simple("${exchangeProperty.CamelAiGuardrailType}|${exchangeProperty.CamelAiGuardrailName}"
+                                        + "|${exchangeProperty.CamelAiGuardrailMemoryId}"
+                                        + "|${exchangeProperty.CamelAiGuardrailUserMessage}"
+                                        + "|${exchangeProperty.CamelAiGuardrailInvocationParameters[user]}"
+                                        + "|${header.CamelAiGuardrailMessage}"));
+
+                // a chain: order decides, a rewrite feeds the next guardrail
+                from("ai-guardrail:second?type=input&tags=chain&order=2")
+                        .setHeader(OUTCOME, constant("rewrite")).transform(body().convertToString().append("-2"));
+                from("ai-guardrail:first?type=input&tags=chain&order=1")
+                        .setHeader(OUTCOME, constant("rewrite")).transform(body().convertToString().append("-1"));
+                from("ai-guardrail:output-only?type=output&tags=chain").setHeader(OUTCOME, constant("fatal"));
+
+                // two routes under one tag: stopping or suspending one must not leave the other running alone
+                from("ai-guardrail:pii?type=input&tags=multi&order=1").routeId("pii")
+                        .to("mock:pii").setHeader(OUTCOME, constant("success"));
+                from("ai-guardrail:toxicity?type=input&tags=multi&order=2").routeId("toxicity")
+                        .to("mock:toxicity").setHeader(OUTCOME, constant("success"));
+
+                // a tag with both types
+                from("ai-guardrail:mixed-in?type=input&tags=mixed").setHeader(OUTCOME, constant("success"));
+                from("ai-guardrail:mixed-out?type=output&tags=mixed").setHeader(OUTCOME, constant("success"));
+
+                // set to null by an unset variable, or blank: never a silent pass
+                in("null-outcome").setHeader(OUTCOME, simple("${variable.decision}"));
+                in("blank-outcome").setHeader(OUTCOME, constant(" "));
+                in("rollback").markRollbackOnly();
+                in("rollback-last").markRollbackOnlyLast();
+                // rollback-only wins over an outcome set before it
+                in("success-rollback").setHeader(OUTCOME, constant("success")).markRollbackOnly();
+                in("rewrite-rollback").setHeader(OUTCOME, constant("rewrite")).setBody(constant("rewritten"))
+                        .markRollbackOnly();
+
+                // one thread, one queued call, a long timeout: stopped while a call is queued
+                in("stopping", "&concurrency=1&queueCapacity=1&timeout=60000")
+                        .process(e -> {
+                            stoppingEntered.countDown();
+                            stoppingRelease.await(10, TimeUnit.SECONDS);
+                        });
+                in("draining", "&timeout=60000").routeId("draining")
+                        .process(e -> {
+                            drainingEntered.countDown();
+                            drainingRelease.await(30, TimeUnit.SECONDS);
+                        })
+                        .setHeader(OUTCOME, constant("success"));
+
+                // circuit breakers that end with no exception on the exchange
+                in("breaker-open", "&implicitSuccess=true")
+                        .circuitBreaker().resilience4jConfiguration().circuitBreaker("openBreaker").end()
+                        .log("never called").end();
+                in("breaker-ignored", "&implicitSuccess=true")
+                        .circuitBreaker().resilience4jConfiguration().ignoreException(IllegalStateException.class).end()
+                        .throwException(new IllegalStateException("backend down")).end();
+                in("breaker-fallback", "&implicitSuccess=true")
+                        .circuitBreaker().throwException(new IllegalStateException("backend down"))
+                        .onFallback().log("fallback").end();
+                in("breaker-closed", "&implicitSuccess=true").circuitBreaker().log("called").end();
+                in("breaker-open-failure")
+                        .circuitBreaker().resilience4jConfiguration().circuitBreaker("openBreaker").end()
+                        .log("never called").end()
+                        .setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("moderation unavailable"));
+
+                // as in LangChain4j: a failure is collected and the chain goes on, on the current text
+                from("ai-guardrail:mask?type=input&tags=collect&order=1")
+                        .setHeader(OUTCOME, constant("rewrite")).transform(body().convertToString().append("-masked"));
+                from("ai-guardrail:blocker?type=input&tags=collect&order=2")
+                        .setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("first"));
+                from("ai-guardrail:after?type=input&tags=collect&order=3").to("mock:after")
+                        .setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("second"));
+                from("ai-guardrail:last?type=input&tags=collect&order=4").setHeader(OUTCOME, constant("success"));
+
+                // fatal stops at once, the failures collected before it are dropped
+                from("ai-guardrail:halt-failure?type=input&tags=halt&order=1")
+                        .setHeader(OUTCOME, constant("failure")).setHeader(MESSAGE, constant("early"));
+                from("ai-guardrail:halt-fatal?type=input&tags=halt&order=2")
+                        .setHeader(OUTCOME, constant("fatal")).setHeader(MESSAGE, constant("stop"));
+                from("ai-guardrail:halt-after?type=input&tags=halt&order=3").to("mock:halt-after")
+                        .setHeader(OUTCOME, constant("success"));
+            }
+        };
+    }
+
+    private AiGuardrailResult run(String tag, AiGuardrailType type, String text) {
+        return AiGuardrailExecutor.execute(context, List.of(tag), type, AiGuardrailRequest.of(text));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "pass", "implicit", "http", "redelivered-success", "redelivered-dlc-success", "breaker-closed" })
+    void success(String tag) {
+        assertThat(run(tag, input, "hello")).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    static Stream<Arguments> explicitOutcomes() {
+        return Stream.of(
+                Arguments.of("rewrite", input, new AiGuardrailResult.Rewrite("hello!")),
+                Arguments.of("failure", input, new AiGuardrailResult.Failure("failure", "SSN is not allowed")),
+                // the outcome is case-insensitive
+                Arguments.of("fatal", output, new AiGuardrailResult.Fatal("fatal", "Answer is fatal", null)),
+                Arguments.of("caught-failure", input,
+                        new AiGuardrailResult.Failure("caught-failure", "backend down, rejected")),
+                Arguments.of("breaker-open-failure", input,
+                        new AiGuardrailResult.Failure("breaker-open-failure", "moderation unavailable")),
+                // the chain runs by order and only the routes of the type
+                Arguments.of("chain", input, new AiGuardrailResult.Rewrite("hello-1-2")));
+    }
+
+    @ParameterizedTest
+    @MethodSource("explicitOutcomes")
+    void explicitOutcome(String tag, AiGuardrailType type, AiGuardrailResult expected) {
+        assertThat(run(tag, type, "hello")).isEqualTo(expected);
+    }
+
+    /**
+     * Fail-closed cases: the message of the result (when given) and the message of its cause (when given). The checked
+     * text never appears in the message.
+     */
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '"', nullValues = "-", value = {
+            "no-outcome, input, Guardrail 'no-outcome' returned no outcome, -",
+            "rewrite-no-body, input, Guardrail 'rewrite-no-body' returned rewrite without a body, -",
+            "error, input, Guardrail 'error' failed, backend down",
+            "handled, input, -, backend down",
+            "dlc, input, -, backend down",
+            "caught, input, -, -",
+            "handled-failure, input, -, backend down",
+            "success-handled, input, -, backend down",
+            "success-dlc, input, -, backend down",
+            "handled-dropped, input, -, -",
+            "continued, input, -, backend down",
+            "redelivered, input, -, flaky backend",
+            "redelivered-dlc, input, -, flaky backend",
+            "exhausted, input, -, backend down",
+            "dlc-exhausted, input, -, backend down",
+            "redelivered-caught, input, -, backend down",
+            "redelivered-handled, input, -, backend down",
+            "caught-redelivered, input, -, flaky backend",
+            "redelivered-failure, input, -, backend down",
+            "slow, input, Guardrail 'slow' timed out after 200 ms, -",
+            "unknown, input, Guardrail 'unknown' returned the unsupported outcome 'allow', -",
+            "retry, output, Guardrail 'retry' returned the unsupported outcome 'retry', -",
+            "null-outcome, input, Guardrail 'null-outcome' returned a blank outcome, -",
+            "blank-outcome, input, Guardrail 'blank-outcome' returned a blank outcome, -",
+            "rollback, input, Guardrail 'rollback' was marked rollback only, -",
+            "rollback-last, input, Guardrail 'rollback-last' was marked rollback only, -",
+            "success-rollback, input, Guardrail 'success-rollback' was marked rollback only, -",
+            "rewrite-rollback, input, Guardrail 'rewrite-rollback' was marked rollback only, -",
+            "breaker-open, input, Guardrail 'breaker-open' had an unsuccessful circuit breaker call, -",
+            "breaker-ignored, input, Guardrail 'breaker-ignored' had an unsuccessful circuit breaker call, -",
+            "breaker-fallback, input, -, -",
+            "nope, input, No ai-guardrail route is registered under tag 'nope', -" })
+    void failsClosed(String tag, AiGuardrailType type, String message, String cause) {
+        AiGuardrailResult result = run(tag, type, "secret text");
+        assertThat(result).isInstanceOf(AiGuardrailResult.Fatal.class);
+        AiGuardrailResult.Fatal fatal = (AiGuardrailResult.Fatal) result;
+        assertThat(fatal.message()).doesNotContain("secret text");
+        if (message != null) {
+            assertThat(fatal.message()).isEqualTo(message);
+        }
+        if (cause != null) {
+            assertThat(fatal.cause()).hasMessage(cause);
+        }
+    }
+
+    @Test
+    void neverStartedRouteFailsClosed() throws Exception {
+        assertFatalMessage(run("lazy", input, "x"), "Guardrail 'lazy' is not running");
+        context.getRouteController().startRoute("lazy");
+        assertThat(run("lazy", input, "x")).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    @Test
+    void interruptedCallerFailsClosed() {
+        Thread.currentThread().interrupt();
+        try {
+            assertFatalMessage(run("slow", input, "hello"), "Guardrail 'slow' was interrupted");
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void fullPoolFailsClosed() throws Exception {
+        ThreadPoolExecutor pool = (ThreadPoolExecutor) consumer("busy").getPool().executor();
+        CompletableFuture<AiGuardrailResult> first = CompletableFuture.supplyAsync(() -> run("busy", input, "a"));
+        assertThat(busyEntered.await(10, TimeUnit.SECONDS)).isTrue();
+        CompletableFuture<AiGuardrailResult> queued = CompletableFuture.supplyAsync(() -> run("busy", input, "b"));
+        await().atMost(10, TimeUnit.SECONDS).until(() -> !pool.getQueue().isEmpty());
+        AiGuardrailResult rejected = run("busy", input, "c");
+        busyRelease.countDown();
+        assertFatalMessage(rejected, "Guardrail 'busy' was rejected (too many calls)");
+        assertThat(first.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
+        assertThat(queued.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    @Test
+    void contextIsGivenAsProperties() {
+        AiGuardrailRequest request = new AiGuardrailRequest("answer", "mem-1", "question", Map.of("user", "alice"));
+        assertThat(AiGuardrailExecutor.execute(context, List.of("context"), output, request))
+                .isEqualTo(new AiGuardrailResult.Rewrite("output|context|mem-1|question|alice|"));
+    }
+
+    @Test
+    void failureLetsTheChainRunAndCollectsTheMessages() throws Exception {
+        MockEndpoint after = getMockEndpoint("mock:after");
+        after.expectedBodiesReceived("x-masked");
+        AiGuardrailResult result = run("collect", input, "x");
+        after.assertIsSatisfied();
+        assertThat(result).isEqualTo(new AiGuardrailResult.Failure(
+                List.of(new AiGuardrailResult.Failure.Rejection("blocker", "first"),
+                        new AiGuardrailResult.Failure.Rejection("after", "second"))));
+        assertThat(((AiGuardrailResult.Failure) result).message()).isEqualTo("first; second");
+    }
+
+    @Test
+    void fatalStopsTheChain() throws Exception {
+        MockEndpoint after = getMockEndpoint("mock:halt-after");
+        after.expectedMessageCount(0);
+        assertThat(run("halt", input, "x")).isEqualTo(new AiGuardrailResult.Fatal("halt-fatal", "stop", null));
+        after.assertIsSatisfied();
+    }
+
+    @ParameterizedTest
+    @CsvSource({ "fatal, input", "pass, output" })
+    void tagWithoutARouteOfTheTypeFailsClosed(String tag, AiGuardrailType type) {
+        String message = "No " + type + " guardrail route for tag '" + tag + "'";
+        assertFatalMessage(run(tag, type, "x"), message);
+        assertThatThrownBy(() -> registry().validateTags(List.of(tag), type)).hasMessage(message);
+    }
+
+    @Test
+    void validateTags() {
+        assertThatThrownBy(() -> registry().validateTags(List.of("pass", "nope")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("'nope'");
+        assertThatThrownBy(() -> registry().validateTags(List.of("nope"), input))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("'nope'");
+        // the untyped check accepts a tag of any type
+        registry().validateTags(List.of("pass", "fatal"));
+        registry().validateTags(List.of("mixed"), input);
+        registry().validateTags(List.of("mixed"), output);
+        assertThat(run("mixed", input, "x")).isInstanceOf(AiGuardrailResult.Success.class);
+        assertThat(run("mixed", output, "x")).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    @Test
+    void everyTagOfACallNeedsARouteOfTheType() {
+        // "pass" has an input route, "fatal" has none: the input route of "pass" alone is not enough
+        assertFatalMessage(AiGuardrailExecutor.execute(context, List.of("pass", "fatal"), input, AiGuardrailRequest.of("x")),
+                "No input guardrail route for tag 'fatal'");
+        assertThatThrownBy(() -> registry().validateTags(List.of("pass", "fatal"), input))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    void stoppedRouteFailsClosed() throws Exception {
+        context.getRouteController().stopRoute("pass");
+        assertFatalMessage(run("pass", input, "x"), "Guardrail 'pass' is not running");
+    }
+
+    @Test
+    void stoppedOrSuspendedRouteOfATagFailsClosedAndRunsAgainOnceRestarted() throws Exception {
+        MockEndpoint pii = getMockEndpoint("mock:pii");
+        pii.expectedMessageCount(1);
+        context.getRouteController().stopRoute("toxicity");
+        assertFatalMessage(run("multi", input, "x"), "Guardrail 'toxicity' is not running");
+        // pii runs first (order=1) and passes, then the stopped toxicity is fatal
+        pii.assertIsSatisfied();
+        // the typed check still sees the stopped route: it is the call that fails
+        registry().validateTags(List.of("multi"), input);
+        context.getRouteController().startRoute("toxicity");
+        assertThat(run("multi", input, "x")).isInstanceOf(AiGuardrailResult.Success.class);
+
+        context.getRouteController().suspendRoute("toxicity");
+        assertFatalMessage(run("multi", input, "x"), "Guardrail 'toxicity' is not running");
+        context.getRouteController().resumeRoute("toxicity");
+        assertThat(run("multi", input, "x")).isInstanceOf(AiGuardrailResult.Success.class);
+    }
+
+    @Test
+    void removedRouteLeavesItsTags() throws Exception {
+        MockEndpoint toxicity = getMockEndpoint("mock:toxicity");
+        toxicity.expectedMessageCount(0);
+        context.getRouteController().stopRoute("toxicity");
+        assertThat(context.removeRoute("toxicity")).isTrue();
+        // an explicit removal deregisters the route: the tag has one route left
+        assertThat(run("multi", input, "x")).isInstanceOf(AiGuardrailResult.Success.class);
+        toxicity.assertIsSatisfied();
+        context.getRouteController().stopRoute("pii");
+        context.removeRoute("pii");
+        assertFatalMessage(run("multi", input, "x"), "No ai-guardrail route is registered under tag 'multi'");
+    }
+
+    @Test
+    void queuedCallFailsClosedWhenTheRouteStops() throws Exception {
+        AiGuardrailConsumer consumer = consumer("stopping");
+        ThreadPoolExecutor pool = (ThreadPoolExecutor) consumer.getPool().executor();
+        CompletableFuture<AiGuardrailResult> running = CompletableFuture.supplyAsync(() -> run("stopping", input, "a"));
+        try {
+            assertThat(stoppingEntered.await(10, TimeUnit.SECONDS)).isTrue();
+            CompletableFuture<AiGuardrailResult> queued = CompletableFuture.supplyAsync(() -> run("stopping", input, "b"));
+            await().atMost(10, TimeUnit.SECONDS).until(() -> !pool.getQueue().isEmpty());
+            consumer.stop();
+            // completed long before the 60 s timeout of the route
+            assertFatalMessage(queued.get(10, TimeUnit.SECONDS), "Guardrail 'stopping' was stopped");
+            assertThat(running.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Fatal.class);
+        } finally {
+            stoppingRelease.countDown();
+        }
+    }
+
+    @Test
+    void gracefulStopLetsTheAdmittedCallFinishAndRefusesNewCalls() throws Exception {
+        AiGuardrailConsumer consumer = consumer("draining");
+        CompletableFuture<AiGuardrailResult> running = CompletableFuture.supplyAsync(() -> run("draining", input, "a"));
+        try {
+            assertThat(drainingEntered.await(10, TimeUnit.SECONDS)).isTrue();
+            CompletableFuture<Void> stop = CompletableFuture.runAsync(() -> {
+                try {
+                    context.getRouteController().stopRoute("draining");
+                } catch (Exception e) {
+                    throw new IllegalStateException(e);
+                }
+            });
+            // the stop waits for the admitted call, and new calls are fatal meanwhile
+            await().atMost(10, TimeUnit.SECONDS).until(consumer::isShuttingDown);
+            assertThat(consumer.getPendingExchangesSize()).isEqualTo(1);
+            assertFatalMessage(run("draining", input, "b"), "Guardrail 'draining' is not running");
+            assertThat(stop).isNotDone();
+
+            drainingRelease.countDown();
+            assertThat(running.get(10, TimeUnit.SECONDS)).isInstanceOf(AiGuardrailResult.Success.class);
+            stop.get(30, TimeUnit.SECONDS);
+        } finally {
+            drainingRelease.countDown();
+        }
+    }
+
+    @Test
+    void producerIsNotSupported() {
+        assertThatThrownBy(() -> context.getEndpoint("ai-guardrail:producer?type=input&tags=producer").createProducer())
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageStartingWith("ai-guardrail does not support producer mode.");
+    }
+
+    @ParameterizedTest
+    @CsvSource(quoteCharacter = '"', delimiter = '|', value = {
+            "ai-guardrail:no-type?tags=x | Guardrail 'no-type' needs type=input or type=output",
+            "ai-guardrail:no-tags?type=input&tags=, | Guardrail 'no-tags' needs at least one tag",
+            "ai-guardrail:zero-timeout?type=input&tags=x&timeout=0 | timeout, concurrency and queueCapacity must be positive",
+            "ai-guardrail:zero-concurrency?type=input&tags=x&concurrency=0 | timeout, concurrency and queueCapacity must be positive",
+            "ai-guardrail:zero-queue?type=input&tags=x&queueCapacity=0 | timeout, concurrency and queueCapacity must be positive",
+            "ai-guardrail:pass?type=output&tags=pass | Duplicate guardrail name 'pass' under tag 'pass'" })
+    void startupFails(String uri, String message) {
+        assertThatThrownBy(() -> context.addRoutes(new RouteBuilder() {
+            @Override
+            public void configure() {
+                from(uri).log("x");
+            }
+        })).hasStackTraceContaining(message);
+    }
+
+    private AiGuardrailRegistry registry() {
+        return AiGuardrailRegistry.getOrCreate(context);
+    }
+
+    private AiGuardrailConsumer consumer(String tag) {
+        return registry().getGuardrails(List.of(tag), input).get(0).getConsumer();
+    }
+
+    private static void assertFatalMessage(AiGuardrailResult result, String message) {
+        assertThat(result).isInstanceOf(AiGuardrailResult.Fatal.class);
+        assertThat(((AiGuardrailResult.Fatal) result).message()).isEqualTo(message);
+    }
+}
