@@ -44,9 +44,10 @@ import org.apache.camel.spi.UriEndpoint;
 import org.apache.camel.spi.UriParam;
 import org.apache.camel.support.ExchangeHelper;
 import org.apache.camel.util.ObjectHelper;
+import tools.jackson.databind.JsonNode;
 
 /**
- * JSON to JSON transformation using JOLT.
+ * Transform JSON to JSON with a JOLT specification.
  */
 @UriEndpoint(firstVersion = "2.16.0", scheme = "jolt", title = "JOLT", syntax = "jolt:resourceUri", producerOnly = true,
              remote = false, category = { Category.TRANSFORMATION }, headersClass = JoltConstants.class)
@@ -58,9 +59,10 @@ import org.apache.camel.util.ObjectHelper;
                                                             carriers = {
                                                                     Carrier.TEXT, Carrier.BYTES, Carrier.STREAM,
                                                                     Carrier.FILE }),
-                                  description = "Parsed JSON (a Map or a List), or JSON as text, bytes, a stream or a file,"
-                                                + " which is parsed. Text that does not start with { or [ reaches the spec as"
-                                                + " it is. With inputType=JsonString the body is always parsed as JSON"),
+                                  description = "Parsed JSON (a Map or a List), or JSON as text, bytes, a stream, a file or a"
+                                                + " Jackson JsonNode, which is parsed. Text that does not start with { or ["
+                                                + " reaches the spec as it is. With inputType=JsonString the body is always"
+                                                + " parsed as JSON"),
            producerOut = @BodyType(value = { Carrier.MAP, Carrier.LIST }, format = "json",
                                    byOption = @BodyType.When(option = "outputType", value = "JsonString",
                                                              carriers = Carrier.TEXT, javaType = "java.lang.String"),
@@ -68,18 +70,36 @@ import org.apache.camel.util.ObjectHelper;
                                                  + " with outputType=JsonString"))
 public class JoltEndpoint extends ResourceEndpoint {
 
+    // the package of the Jackson 2 nodes (ObjectNode, ArrayNode, ...), checked by name as Jackson 2 is no dependency
+    private static final String JACKSON2_NODE_PACKAGE = "com.fasterxml.jackson.databind.node.";
+
     private JoltTransform transform;
 
-    @UriParam(defaultValue = "Hydrated")
+    @UriParam(defaultValue = "Hydrated",
+              description = "Whether the producer sets the body to the result of the transform as it is or to its JSON text."
+                            + " With Hydrated, the body is the result as it is, which is a Map for a JSON object and a List for"
+                            + " a JSON array. With JsonString, the body is the result written as a JSON String.")
     private JoltInputOutputType outputType;
 
-    @UriParam(defaultValue = "Hydrated")
+    @UriParam(defaultValue = "Hydrated",
+              description = "Whether the producer parses the body as JSON or uses it as it is. With Hydrated, a body that is"
+                            + " JSON text (its first non-whitespace character is { or [), bytes, a stream or a file is parsed"
+                            + " as JSON, and any other body, such as a Map or a List, is used as it is. With JsonString, the"
+                            + " body is always parsed as JSON. With both types, a Jackson JsonNode body is converted to a Map"
+                            + " or a List.")
     private JoltInputOutputType inputType;
 
-    @UriParam(defaultValue = "Chainr")
+    @UriParam(defaultValue = "Chainr",
+              description = "The JOLT transform that the producer builds from the spec of resourceUri. Chainr: the spec is a"
+                            + " JSON array of operations, each with an operation name (such as shift, default, remove, sort,"
+                            + " cardinality or modify-overwrite-beta) and its spec. Shiftr, Defaultr and Removr: the spec of"
+                            + " that one operation. Sortr: sorts the keys of the JSON objects and reads no spec. Not used when"
+                            + " the transform option of the component is set.")
     private JoltTransformType transformDsl = JoltTransformType.Chainr;
 
-    @UriParam(defaultValue = "false")
+    @UriParam(defaultValue = "false",
+              description = "Whether the producer reads the CamelJoltResourceUri and CamelJoltContext headers. If false, the"
+                            + " producer ignores both headers. Enable it only when the headers come from a trusted source.")
     private boolean allowTemplateFromHeader;
 
     public JoltEndpoint() {
@@ -161,9 +181,6 @@ public class JoltEndpoint extends ResourceEndpoint {
         return outputType;
     }
 
-    /**
-     * Specifies if the output should be hydrated JSON or a JSON String.
-     */
     public void setOutputType(JoltInputOutputType outputType) {
         this.outputType = outputType;
     }
@@ -172,11 +189,6 @@ public class JoltEndpoint extends ResourceEndpoint {
         return inputType;
     }
 
-    /**
-     * Specifies if the input is hydrated JSON or a JSON String. With Hydrated, a body that is JSON text (its first
-     * non-whitespace character is { or [), bytes, a stream or a file is parsed as JSON, and any other body, such as a
-     * Map or a List, is used as it is. With JsonString, the body is always parsed as JSON.
-     */
     public void setInputType(JoltInputOutputType inputType) {
         this.inputType = inputType;
     }
@@ -185,9 +197,6 @@ public class JoltEndpoint extends ResourceEndpoint {
         return transformDsl;
     }
 
-    /**
-     * Specifies the Transform DSL of the endpoint resource. If none is specified <code>Chainr</code> will be used.
-     */
     public void setTransformDsl(JoltTransformType transformType) {
         this.transformDsl = transformType;
     }
@@ -196,12 +205,6 @@ public class JoltEndpoint extends ResourceEndpoint {
         return allowTemplateFromHeader;
     }
 
-    /**
-     * Whether to allow to use resource template from header or not (default false).
-     *
-     * Enabling this allows to specify dynamic templates via message header. However this can be seen as a potential
-     * security vulnerability if the header is coming from a malicious user, so use this with care.
-     */
     public void setAllowTemplateFromHeader(boolean allowTemplateFromHeader) {
         this.allowTemplateFromHeader = allowTemplateFromHeader;
     }
@@ -230,7 +233,12 @@ public class JoltEndpoint extends ResourceEndpoint {
         }
 
         Object input;
-        if (getInputType() == JoltInputOutputType.JsonString) {
+        Object in = exchange.getIn().getBody();
+        if (isJsonNode(in)) {
+            // Jolt only works on Map and List trees, so a Jackson node is parsed from its JSON text,
+            // which gives the same tree as the same JSON given as text
+            input = JsonUtils.jsonToObject(in.toString());
+        } else if (getInputType() == JoltInputOutputType.JsonString) {
             input = JsonUtils.jsonToObject(exchange.getIn().getBody(InputStream.class));
         } else {
             input = hydratedInput(exchange);
@@ -274,6 +282,14 @@ public class JoltEndpoint extends ResourceEndpoint {
             return JsonUtils.jsonToObject(exchange.getIn().getMandatoryBody(InputStream.class));
         }
         return body;
+    }
+
+    /**
+     * Whether the body is a Jackson 3 or Jackson 2 JsonNode, whose toString() is its JSON text
+     */
+    private static boolean isJsonNode(Object body) {
+        return body instanceof JsonNode
+                || body != null && body.getClass().getName().startsWith(JACKSON2_NODE_PACKAGE);
     }
 
     /**

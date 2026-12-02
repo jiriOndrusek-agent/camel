@@ -64,6 +64,7 @@ import org.apache.camel.dsl.jbang.core.commands.plugin.PluginCommand;
 import org.apache.camel.dsl.jbang.core.commands.plugin.PluginDelete;
 import org.apache.camel.dsl.jbang.core.commands.plugin.PluginGet;
 import org.apache.camel.dsl.jbang.core.commands.plugin.PluginList;
+import org.apache.camel.dsl.jbang.core.commands.plugin.PluginUpdate;
 import org.apache.camel.dsl.jbang.core.commands.process.*;
 import org.apache.camel.dsl.jbang.core.commands.update.UpdateCommand;
 import org.apache.camel.dsl.jbang.core.commands.update.UpdateList;
@@ -385,8 +386,10 @@ public class CamelJBangMain implements Command<CommandInvocation> {
         }
         if (shouldCreate(only, "dependency")) {
             commandLine.addSubcommand("dependency", new CommandTree(cmd(new DependencyCommand()))
+                    .addSubcommand("audit", CommandTree.lazy(() -> cmd(new DependencyAudit())))
                     .addSubcommand("copy", CommandTree.lazy(() -> cmd(new DependencyCopy())))
                     .addSubcommand("list", CommandTree.lazy(() -> cmd(new DependencyList())))
+                    .addSubcommand("outdated", CommandTree.lazy(() -> cmd(new DependencyOutdated())))
                     .addSubcommand("runtime", CommandTree.lazy(() -> cmd(new DependencyRuntime())))
                     .addSubcommand("update", CommandTree.lazy(() -> cmd(new DependencyUpdate()))));
         }
@@ -431,6 +434,7 @@ public class CamelJBangMain implements Command<CommandInvocation> {
                     .addSubcommand("endpoint", CommandTree.lazy(() -> cmd(new ListEndpoint())))
                     .addSubcommand("error", CommandTree.lazy(() -> cmd(new ListError())))
                     .addSubcommand("event", CommandTree.lazy(() -> cmd(new ListEvent())))
+                    .addSubcommand("genai", CommandTree.lazy(() -> cmd(new CamelGenAiAction())))
                     .addSubcommand("groovy", CommandTree.lazy(() -> cmd(new ListGroovy())))
                     .addSubcommand("group", CommandTree.lazy(() -> cmd(new CamelRouteGroupStatus())))
                     .addSubcommand("health", CommandTree.lazy(() -> cmd(new ListHealth())))
@@ -488,7 +492,8 @@ public class CamelJBangMain implements Command<CommandInvocation> {
                     .addSubcommand("add", CommandTree.lazy(() -> cmd(new PluginAdd())))
                     .addSubcommand("delete", CommandTree.lazy(() -> cmd(new PluginDelete())))
                     .addSubcommand("get", CommandTree.lazy(() -> cmd(new PluginGet())))
-                    .addSubcommand("list", CommandTree.lazy(() -> cmd(new PluginList()))));
+                    .addSubcommand("list", CommandTree.lazy(() -> cmd(new PluginList())))
+                    .addSubcommand("update", CommandTree.lazy(() -> cmd(new PluginUpdate()))));
         }
         if (shouldCreate(only, "ps")) {
             commandLine.addSubcommand("ps", new CommandTree(cmd(new ListProcess())));

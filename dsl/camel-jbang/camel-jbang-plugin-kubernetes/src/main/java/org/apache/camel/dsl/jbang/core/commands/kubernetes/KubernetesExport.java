@@ -40,9 +40,13 @@ import org.apache.camel.dsl.jbang.core.commands.MavenResolverMixin;
 import org.apache.camel.dsl.jbang.core.commands.QuarkusPlatformMixin;
 import org.apache.camel.dsl.jbang.core.commands.Run;
 import org.apache.camel.dsl.jbang.core.commands.RunHelper;
+import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.ContainerTrait;
+import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.PrometheusTrait;
 import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.TraitCatalog;
 import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.TraitContext;
 import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.TraitHelper;
+import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.model.Container;
+import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.model.Prometheus;
 import org.apache.camel.dsl.jbang.core.commands.kubernetes.traits.model.Traits;
 import org.apache.camel.dsl.jbang.core.common.CommandLineHelper;
 import org.apache.camel.dsl.jbang.run.RunPipeline;
@@ -54,6 +58,7 @@ import org.apache.camel.dsl.jbang.run.common.RuntimeType;
 import org.apache.camel.dsl.jbang.run.common.RuntimeUtil;
 import org.apache.camel.dsl.jbang.run.common.Source;
 import org.apache.camel.dsl.jbang.run.common.SourceHelper;
+import org.apache.camel.dsl.jbang.run.common.TomcatVersionHelper;
 import org.apache.camel.dsl.jbang.run.export.ExportRequest;
 import org.apache.camel.tooling.maven.MavenGav;
 import org.apache.camel.util.CamelCaseOrderedProperties;
@@ -94,8 +99,9 @@ public class KubernetesExport extends Export {
                 description = "Add a label to the integration. Use name values pairs like \"--label my.company=hello\".")
     protected String[] labels;
 
-    @OptionList(name = "trait", valueSeparator = OptionList.NO_SEPARATOR,
-                description = "Add a trait configuration to the integration. Use name values pairs like \"--trait trait.name.config=hello\".")
+    @OptionList(name = "trait", valueSeparator = OptionList.NO_SEPARATOR, completer = TraitCompletionCandidates.class,
+                description = "Add a trait configuration to the integration. Use name values pairs like \"--trait trait.name.config=hello\"."
+                              + " camel kubernetes traits lists the traits and their options.")
     protected String[] traits;
 
     @Option(name = "image", description = "The image name to be built.")
@@ -120,7 +126,7 @@ public class KubernetesExport extends Export {
     protected String[] imagePlatforms;
 
     @Option(name = "base-image",
-            description = "The base image that is used to build the container image from (default is mirror.gcr.io/library/eclipse-temurin:21-jdk:<java-version>).")
+            description = "The base image used to build the container image. The default is mirror.gcr.io/library/eclipse-temurin:21-jdk:<java-version>, or mirror.gcr.io/library/tomcat:<tomcat-version>-jdk<java-version>-temurin for Spring Boot WAR packaging.")
     protected String baseImage;
 
     @Option(name = "registry-mirror",
@@ -186,6 +192,20 @@ public class KubernetesExport extends Export {
             runtime = RuntimeType.quarkus;
         }
 
+        String packagingError = ExportRequest.packagingError(packaging, runtime);
+        if (packagingError != null) {
+            printer().printErr(packagingError);
+            return 1;
+        }
+
+        if (isWarPackaging() && !TomcatVersionHelper.supportsSpringBootVersion(springBootVersion)) {
+            printer().printErr(
+                    "Spring Boot WAR export supports Spring Boot 3.x with Tomcat 10.1 "
+                               + "and Spring Boot 4.x with Tomcat 11. Unsupported Spring Boot version: "
+                               + springBootVersion);
+            return 1;
+        }
+
         // special if user type: camel run . or camel run dirName
         if (files != null && files.size() == 1) {
             String name = FileUtil.stripTrailingSeparator(files.get(0));
@@ -241,7 +261,9 @@ public class KubernetesExport extends Export {
 
         List<Source> sources;
         try {
-            addFile(RunPipeline.RUN_JAVA_SH);
+            if (!isWarPackaging()) {
+                addFile(RunPipeline.RUN_JAVA_SH);
+            }
             sources = SourceHelper.resolveSources(files);
         } catch (Exception e) {
             printer().printf("Project export failed: %s - %s%n", e.getMessage(),
@@ -336,9 +358,20 @@ public class KubernetesExport extends Export {
             buildProperties.add("jkube.maven.plugin=%s".formatted("kubernetes-maven-plugin"));
         }
 
+        if (isWarPackaging() && !"docker".equals(imageBuilder) && !"jib".equals(imageBuilder)) {
+            printer().printErr(
+                    "Spring Boot WAR Kubernetes export supports the docker and jib image builders. "
+                               + "Use --image-builder=docker or --image-builder=jib.");
+            return 1;
+        }
+
         if (baseImage == null) {
-            // use default base image with java version
-            baseImage = "mirror.gcr.io/library/eclipse-temurin:%s".formatted(javaVersion);
+            if (isWarPackaging()) {
+                baseImage = TomcatVersionHelper.defaultBaseImage(springBootVersion, javaVersion);
+            } else {
+                // use default base image with java version
+                baseImage = "mirror.gcr.io/library/eclipse-temurin:%s".formatted(javaVersion);
+            }
         }
 
         if (registryMirror != null) {
@@ -378,6 +411,7 @@ public class KubernetesExport extends Export {
         } else {
             setContainerHealthPaths(managementPort);
         }
+        setMetricsPort(traitsSpec, managementPort);
 
         // Run export
         int exit = super.doExport();
@@ -507,6 +541,28 @@ public class KubernetesExport extends Export {
         return null;
     }
 
+    private boolean isWarPackaging() {
+        return "war".equalsIgnoreCase(packaging);
+    }
+
+    /**
+     * The port the prometheus trait scrapes, when not given: the management port of camel-observability-services, or
+     * the port of the application for a WAR, which serves the management endpoints on it.
+     */
+    private void setMetricsPort(Traits traitsSpec, int managementPort) {
+        Prometheus prometheus = traitsSpec.getPrometheus();
+        if (prometheus == null || prometheus.getContainerPort() != null) {
+            return;
+        }
+        long port = managementPort > 0 ? managementPort : PrometheusTrait.DEFAULT_METRICS_PORT;
+        if (RuntimeType.springBoot == runtime && isWarPackaging()) {
+            port = Optional.ofNullable(traitsSpec.getContainer())
+                    .map(Container::getPort)
+                    .orElse((long) ContainerTrait.DEFAULT_CONTAINER_PORT);
+        }
+        prometheus.setContainerPort(port);
+    }
+
     private void setContainerHealthPaths(int port) {
         // the camel-observability-services artifact is added as dependency if observe=true in run command
         // it renames the container health base path to /observe, so this has to be in the container health probes http path
@@ -517,6 +573,12 @@ public class KubernetesExport extends Export {
             buildProperties.add("jkube.enricher.jkube-healthcheck-quarkus.port=" + probePort);
             buildProperties.add("quarkus.smallrye-health.root-path=/observe/health");
             addToApplicationProperties("quarkus.management.port=" + probePort);
+        } else if (RuntimeType.springBoot == runtime && isWarPackaging()) {
+            // The WAR runs inside the external Tomcat image. Keep the management endpoints
+            // on the same port as the application; a separate Boot management server would
+            // require another embedded servlet container.
+            addToApplicationProperties("management.endpoints.web.base-path=/observe",
+                    "management.endpoint.health.probes.enabled=true");
         } else if (RuntimeType.springBoot == runtime) {
             // jkube reads spring-boot properties to set the kubernetes container health probes path
             // in this case, jkube reads from the application.properties and not from the build properties in pom.xml

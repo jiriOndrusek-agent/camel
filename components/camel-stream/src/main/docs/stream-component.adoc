@@ -2,7 +2,7 @@
 :doctitle: Stream
 :shortname: stream
 :artifactid: camel-stream
-:description: Read from system-in and write to system-out and system-err streams.
+:description: Read from System.in, a file or an HTTP URL, and write to System.out, System.err, a file or an output stream in a message header.
 :since: 1.3
 :supportlevel: Stable
 :tabs-sync-option:
@@ -193,6 +193,10 @@ YAML::
               method: parseLogLine
 ----
 ====
+
+When a scanned stream cannot be opened or read (such as a `stream:http` server that is down, or a lost connection),
+the first failure in a row goes to the exception handler and the next ones are logged at DEBUG until data is read
+again, and with `retry` the stream is opened again, at least one second after the failure.
 
 === Reading HTTP server side streaming
 

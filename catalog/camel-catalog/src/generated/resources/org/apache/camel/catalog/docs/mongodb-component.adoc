@@ -75,6 +75,34 @@ own client and connection pool, and closes it when it stops (for example when it
 the CamelContext stops). The endpoint never closes a client it did not create. To share one client between endpoints,
 bind a `MongoClient` and have the endpoints use it instead of `connectionUriString` or `hosts`.
 
+=== Client options
+
+The client options of the endpoint (`replicaSet`, `readPreference`, `readPreferenceTags`, `maxStalenessSeconds`,
+`appName`, `compressors`, `zlibCompressionLevel`, `connectTimeoutMS`, `socketTimeoutMS`, `serverSelectionTimeoutMS`,
+`localThresholdMS`, `heartbeatFrequencyMS`, `maxIdleTimeMS`, `maxLifeTimeMS`, `minPoolSize`, `maxPoolSize`,
+`maxConnecting`, `waitQueueTimeoutMS`, `srvServiceName`, `srvMaxHosts`, `retryWrites`, `retryReads`, `directConnection`
+and `loadBalanced`) configure the client the endpoint creates from `hosts` or `connectionUriString`. For example, a
+tailable consumer that reads from the secondaries of a replica set:
+
+----
+mongodb:dummy?hosts=host1:27017,host2:27017,host3:27017&replicaSet=rs0&readPreference=SECONDARY&database=shop&collection=events&consumerType=tailable&tailTrackIncreasingField=seq
+----
+
+An option is applied only when its value differs from its default, and then it overrides the same option in
+`connectionUriString`. An option left at its default keeps the value of the connection string, so
+`connectionUriString=RAW(mongodb://host/?readPreference=nearest)` reads from the nearest member. The read preference is
+made of `readPreference`, `readPreferenceTags` and `maxStalenessSeconds` together: when any of them is set, the three
+replace the read preference of the connection string.
+
+These options cannot change a `MongoClient` the endpoint did not create (set with `mongoConnection`, on the component,
+or from the registry). Configure such a client with its own `MongoClientSettings`. In that case the endpoint logs a WARN
+that lists the options it does not use.
+
+The `org.apache.camel.component.mongodb.SslAwareMongoClient` client, which the MongoDB Kamelets create as a bean, has
+the properties `hosts`, `username`, `password` (of a user defined in the `admin` database), `ssl`,
+`sslValidationEnabled` and `readPreference` (the same values as the endpoint option). The username and password are
+given as they are: the client percent-encodes them.
+
 // component options: START
 include::partial$component-configure-options.adoc[]
 include::partial$component-endpoint-options.adoc[]
@@ -696,6 +724,10 @@ updated. All
 http://www.mongodb.org/display/DOCS/Updating#Updating-ModifierOperations[modifier
 operations] from MongoDB are supported.
 
+The body can also be a JSON array of these two documents as text: a `String`, a `byte[]`, an `InputStream` or a
+stream-cached body, as a Kafka or file consumer or an HTTP request delivers it. This also makes the update usable
+from YAML and XML routes.
+
 [NOTE]
 ====
 *Multiupdates* 
@@ -807,6 +839,27 @@ Unordered operations are executed in parallel, and this behavior is not guarante
 Perform an aggregation with the given pipeline contained in the
 body.
 *Aggregations could be long and heavy operations. Use with care.*
+
+The pipeline can be a `List<Bson>`, or a JSON array of its stages as text: a `String`, a `byte[]`, an
+`InputStream` or a stream-cached body. For example, in YAML:
+
+[source,yaml]
+----
+- route:
+    from:
+      uri: direct:aggregate
+      steps:
+        - setBody:
+            constant: '[{"$match": {"scientist": "Darwin"}}, {"$group": {"_id": "$scientist", "count": {"$sum": 1}}}]'
+        - to:
+            uri: mongodb:myDb
+            parameters:
+              database: science
+              collection: notableScientists
+              operation: aggregate
+----
+
+In Java, with the Bson builders:
 
 ._Java-only: requires Bson aggregation pipeline_
 
@@ -1311,6 +1364,21 @@ from("mongodb:myDb?consumerType=changeStreams&database=flights&collection=ticket
 ----
 
 You can use only endpoint options, only route-level resumable configuration, or both depending on your deployment requirements.
+
+While no change of the collection arrives, the change stream still reads the oplog, which the other collections of the
+replica set write. After each getMore that returns no change (MongoDB waits up to one second for a change), the consumer
+takes the post batch resume token of the change stream: the position up to which it has read the oplog. It stores that
+token in the `changeStreamTokenRepository`, so a new change stream resumes after it.
+
+The consumer stores this token only when the exchange of the last change it read completed. A change whose exchange
+failed is therefore read again by a new change stream, unless a later change completed, as the token of that later
+change already passes the failed one.
+
+The post batch resume token is not passed to a resume strategy, which only gets the tokens of the exchanges.
+
+If the oplog no longer has the token to resume after (MongoDB answers ChangeStreamHistoryLost), for example because the
+route was stopped for longer than the oplog window, the consumer logs a WARN and opens the change stream at the current
+time: the changes made since that token may not have been consumed.
 
 === Type conversions
 

@@ -18,7 +18,6 @@ package org.apache.camel.component.springai.chat.mcp;
 
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,6 +30,7 @@ import io.modelcontextprotocol.client.transport.HttpClientSseClientTransport;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
+import io.modelcontextprotocol.client.transport.customizer.McpSyncHttpClientRequestCustomizer;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import org.apache.camel.CamelContext;
@@ -56,6 +56,10 @@ public class SpringAiChatMcpManager {
      * The endpoint path of a Streamable HTTP server whose URL has no path, as in the MCP SDK.
      */
     private static final String DEFAULT_STREAMABLE_HTTP_ENDPOINT = "/mcp";
+    /**
+     * The endpoint path of an SSE server whose URL has no path, as in the MCP SDK.
+     */
+    private static final String DEFAULT_SSE_ENDPOINT = "/sse";
 
     private final List<McpSyncClient> mcpClients = new ArrayList<>();
     private SyncMcpToolCallbackProvider toolCallbackProvider;
@@ -68,7 +72,7 @@ public class SpringAiChatMcpManager {
      * <li>{@code transportType} - Required. One of: streamableHttp, stdio, sse (deprecated)</li>
      * <li>{@code command} - Required for stdio. The command to execute</li>
      * <li>{@code args} - Optional for stdio. Comma-separated arguments</li>
-     * <li>{@code url} - Required for streamableHttp and sse. The server URL</li>
+     * <li>{@code url} - Required for streamableHttp and sse. The URL of the endpoint of the server, path included</li>
      * <li>{@code oauthProfile} - Optional for streamableHttp and sse. OAuth profile name for obtaining a Bearer token
      * (requires camel-oauth)</li>
      * </ul>
@@ -147,18 +151,35 @@ public class SpringAiChatMcpManager {
         LOG.debug("All MCP clients closed");
     }
 
+    /**
+     * Creates the MCP transport for the given server configuration.
+     *
+     * <p>
+     * When an {@code oauthProfile} is configured, the OAuth token is resolved lazily via a per-request customizer
+     * rather than eagerly at startup. This enables short-lived tokens to be refreshed when they expire, at the cost of
+     * deferring misconfiguration errors (wrong profile name, unreachable OIDC server) to the first request rather than
+     * surfacing them at endpoint start.
+     */
     private McpClientTransport createTransport(
             String serverName, String transportType, Map<String, String> props, CamelContext camelContext)
             throws Exception {
 
-        // Resolve per-server OAuth token if configured
+        // Build a per-request customizer so the OAuth token is re-resolved on every request,
+        // allowing short-lived tokens to be refreshed when they expire.
         String oauthProfile = props.get("oauthProfile");
-        HttpRequest.Builder authRequestBuilder = null;
+        McpSyncHttpClientRequestCustomizer oauthCustomizer = null;
         if (ObjectHelper.isNotEmpty(oauthProfile)) {
-            String token = OAuthHelper.resolveOAuthToken(camelContext, oauthProfile);
-            authRequestBuilder = HttpRequest.newBuilder()
-                    .header("Authorization", "Bearer " + token);
-            LOG.debug("OAuth token resolved for MCP server '{}' using profile '{}'", serverName, oauthProfile);
+            final String profile = oauthProfile;
+            oauthCustomizer = (requestBuilder, method, uri, body, context) -> {
+                try {
+                    String token = OAuthHelper.resolveOAuthToken(camelContext, profile);
+                    requestBuilder.header("Authorization", "Bearer " + token);
+                } catch (Exception e) {
+                    throw new RuntimeException(
+                            "Failed to resolve OAuth token for MCP server '" + serverName + "': " + e.getMessage(), e);
+                }
+            };
+            LOG.debug("OAuth customizer registered for MCP server '{}' using profile '{}'", serverName, profile);
         }
 
         return switch (transportType) {
@@ -180,7 +201,7 @@ public class SpringAiChatMcpManager {
                     throw new IllegalArgumentException(
                             "mcpServer." + serverName + ".url is required for streamableHttp transport");
                 }
-                yield createStreamableHttpTransport(serverName, url, authRequestBuilder);
+                yield createStreamableHttpTransport(serverName, url, oauthCustomizer);
             }
             case "sse" -> {
                 String url = props.get("url");
@@ -190,9 +211,11 @@ public class SpringAiChatMcpManager {
                 LOG.info("MCP server '{}' uses the sse transport, which the MCP specification has replaced by Streamable HTTP."
                          + " Use transportType=streamableHttp if the server supports it.",
                         serverName);
-                HttpClientSseClientTransport.Builder sseBuilder = HttpClientSseClientTransport.builder(url);
-                if (authRequestBuilder != null) {
-                    sseBuilder.requestBuilder(authRequestBuilder);
+                McpServerUrl serverUrl = splitUrl(serverName, url, DEFAULT_SSE_ENDPOINT);
+                HttpClientSseClientTransport.Builder sseBuilder = HttpClientSseClientTransport.builder(serverUrl.baseUri())
+                        .sseEndpoint(serverUrl.endpoint());
+                if (oauthCustomizer != null) {
+                    sseBuilder.addHttpRequestCustomizer(oauthCustomizer);
                 }
                 yield sseBuilder.build();
             }
@@ -204,14 +227,38 @@ public class SpringAiChatMcpManager {
 
     /**
      * Creates the Streamable HTTP transport for the MCP endpoint at the given URL.
-     * <p>
-     * The MCP SDK resolves its endpoint path, {@code /mcp} by default, against the base URL it is given, which replaces
-     * the path of that URL. The URL is therefore split into its base (scheme and authority) and the endpoint path, so a
-     * server served under another path, for example {@code http://host:8080/api/mcp}, is reached. A URL without a path,
-     * such as {@code http://host:8080}, uses {@code /mcp}.
      */
     private static McpClientTransport createStreamableHttpTransport(
-            String serverName, String url, HttpRequest.Builder authRequestBuilder) {
+            String serverName, String url, McpSyncHttpClientRequestCustomizer oauthCustomizer) {
+        McpServerUrl serverUrl = splitUrl(serverName, url, DEFAULT_STREAMABLE_HTTP_ENDPOINT);
+        HttpClientStreamableHttpTransport.Builder builder
+                = HttpClientStreamableHttpTransport.builder(serverUrl.baseUri())
+                        .endpoint(serverUrl.endpoint());
+        if (oauthCustomizer != null) {
+            builder.addHttpRequestCustomizer(oauthCustomizer);
+        }
+        return builder.build();
+    }
+
+    /**
+     * The URL of an MCP server, split into the base URI and the endpoint that the HTTP transports of the MCP SDK take.
+     * Package-private for tests.
+     */
+    record McpServerUrl(String baseUri, String endpoint) {
+    }
+
+    /**
+     * Splits the URL of an MCP server into the base URI (scheme and authority) and the endpoint that the HTTP
+     * transports of the MCP SDK take.
+     * <p>
+     * The transports resolve their endpoint, {@code /mcp} or {@code /sse} by default, against the base URI they are
+     * given, which replaces the path and the query of that URI. The URL is therefore not passed as the base URI, so
+     * that a server served under another path, for example {@code http://host:8080/api/mcp}, is reached. The endpoint
+     * is the absolute URL of the MCP endpoint, path and query included, as a path that starts with {@code //} would
+     * otherwise be read as the authority of another server. A URL without a path, such as {@code http://host:8080},
+     * uses the default endpoint of the transport. Package-private for tests.
+     */
+    static McpServerUrl splitUrl(String serverName, String url, String defaultEndpoint) {
         URI uri;
         try {
             uri = new URI(url);
@@ -221,22 +268,16 @@ public class SpringAiChatMcpManager {
         }
         if (uri.getScheme() == null || uri.getRawAuthority() == null) {
             throw new IllegalArgumentException(
-                    "mcpServer." + serverName + ".url must be an absolute URL, such as http://localhost:8080/mcp");
+                    "mcpServer." + serverName + ".url must be an absolute URL, such as http://localhost:8080"
+                                               + defaultEndpoint);
         }
 
-        String endpoint = uri.getRawPath();
-        if (endpoint == null || endpoint.isEmpty() || "/".equals(endpoint)) {
-            endpoint = DEFAULT_STREAMABLE_HTTP_ENDPOINT;
+        String baseUri = uri.getScheme() + "://" + uri.getRawAuthority();
+        String path = uri.getRawPath();
+        if (path == null || path.isEmpty() || "/".equals(path)) {
+            path = defaultEndpoint;
         }
-        if (uri.getRawQuery() != null) {
-            endpoint = endpoint + "?" + uri.getRawQuery();
-        }
-        HttpClientStreamableHttpTransport.Builder builder
-                = HttpClientStreamableHttpTransport.builder(uri.getScheme() + "://" + uri.getRawAuthority())
-                        .endpoint(endpoint);
-        if (authRequestBuilder != null) {
-            builder.requestBuilder(authRequestBuilder);
-        }
-        return builder.build();
+        String query = uri.getRawQuery() != null ? "?" + uri.getRawQuery() : "";
+        return new McpServerUrl(baseUri, baseUri + path + query);
     }
 }

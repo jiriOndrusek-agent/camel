@@ -20,18 +20,17 @@ import java.awt.Toolkit;
 import java.awt.datatransfer.Clipboard;
 import java.awt.datatransfer.DataFlavor;
 import java.awt.datatransfer.UnsupportedFlavorException;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.nio.file.PathMatcher;
 import java.nio.file.Paths;
 import java.util.*;
 import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.stream.Stream;
 
 import org.aesh.command.CommandDefinition;
 import org.aesh.command.CommandLifecycle;
@@ -197,6 +196,10 @@ public class Run extends CamelCommand implements CommandLifecycle {
 
     @Option(name = "spring-boot-version", description = "Spring Boot version", defaultValue = RuntimeType.SPRING_BOOT_VERSION)
     String springBootVersion = RuntimeType.SPRING_BOOT_VERSION;
+
+    @Option(name = "packaging", description = "Project packaging (jar or war; WAR requires --runtime=spring-boot)",
+            defaultValue = "jar")
+    String packaging = "jar";
 
     @Option(name = "profile", description = "Profile to run (${COMPLETION-CANDIDATES}).", defaultValue = "dev",
             inherited = true, completer = ProfileCompletionCandidates.class)
@@ -419,43 +422,13 @@ public class Run extends CamelCommand implements CommandLifecycle {
      * with code 66.
      */
     void expandWildcards() {
-        if (files == null || files.isEmpty()) {
-            return;
+        try {
+            ExportHelper.expandWildcards(files);
+        } catch (FileNotFoundException e) {
+            throw CliException.fileNotFound(e.getMessage());
+        } catch (IOException e) {
+            throw CliException.failure(e.getMessage());
         }
-        List<String> answer = new ArrayList<>();
-        for (String file : files) {
-            // a local file, not file: (a resource pattern) nor a remote one; a single letter is a drive on Windows
-            String scheme = getScheme(file);
-            boolean local = scheme == null || scheme.length() == 1;
-            String name = FileUtil.stripPath(file);
-            String dir = FileUtil.onlyPath(file);
-            boolean wildcard = local && (name.contains("*") || name.contains("?"))
-                    && (dir == null || !dir.contains("*") && !dir.contains("?"));
-            if (!wildcard) {
-                answer.add(file);
-                continue;
-            }
-            Path folder = Paths.get(dir != null ? dir : ".");
-            List<String> matches = new ArrayList<>();
-            if (Files.isDirectory(folder)) {
-                PathMatcher matcher = folder.getFileSystem().getPathMatcher("glob:" + name);
-                try (Stream<Path> list = Files.list(folder)) {
-                    list.map(Path::getFileName)
-                            .filter(p -> matcher.matches(p) && (name.startsWith(".") || !p.toString().startsWith(".")))
-                            .map(p -> dir != null ? dir + "/" + p : p.toString())
-                            .sorted()
-                            .forEach(matches::add);
-                } catch (IOException e) {
-                    throw CliException.failure("Cannot list the files of " + folder + ": " + e.getMessage());
-                }
-            }
-            if (matches.isEmpty()) {
-                throw CliException.fileNotFound("No file matches: " + file);
-            }
-            answer.addAll(matches);
-        }
-        files.clear();
-        files.addAll(answer);
     }
 
     /**
@@ -853,6 +826,12 @@ public class Run extends CamelCommand implements CommandLifecycle {
         sourceDir = request.sourceDir;
         runtime = request.runtime;
 
+        String packagingError = request.packagingError();
+        if (packagingError != null) {
+            printer().printErr(packagingError);
+            return 1;
+        }
+
         if (RuntimeType.quarkus == runtime) {
             return runQuarkus();
         } else if (RuntimeType.springBoot == runtime) {
@@ -911,6 +890,12 @@ public class Run extends CamelCommand implements CommandLifecycle {
             printer().printDiagnostic("To use a different Camel version, either:");
             printer().printDiagnostic("  1. Use a different camel-launcher JAR version");
             printer().printDiagnostic("  2. Install Camel CLI via JBang: jbang app install camel@apache/camel");
+            return CliExitCode.USAGE;
+        }
+
+        if (camelVersion != null && !VersionHelper.isCamel4OrNewer(camelVersion)) {
+            printer().printErr("Camel version " + camelVersion
+                               + " is not supported: the Camel CLI runs Camel 4.0 or newer.");
             return CliExitCode.USAGE;
         }
 
@@ -1194,6 +1179,7 @@ public class Run extends CamelCommand implements CommandLifecycle {
         request.packageScanJars = packageScanJars;
         request.camelVersion = camelVersion;
         request.springBootVersion = springBootVersion;
+        request.packaging = packaging;
         request.camelSpringBootVersion = camelSpringBootVersion;
         request.quarkusPlatform = quarkusPlatform != null ? quarkusPlatform.toPlatform() : null;
         request.kameletsVersion = kameletsVersion;
@@ -1614,9 +1600,7 @@ public class Run extends CamelCommand implements CommandLifecycle {
         sb.append(String.format("//DEPS org.apache.camel:camel-java-joor-dsl:%s%n", camelVersion));
         sb.append(String.format("//DEPS org.apache.camel:camel-kamelet:%s%n", camelVersion));
         sb.append(String.format("//DEPS org.apache.camel:camel-kamelet-main:%s%n", camelVersion));
-        if (VersionHelper.isGE(camelVersion, "3.19.0")) {
-            sb.append(String.format("//DEPS org.apache.camel:camel-cli-connector:%s%n", camelVersion));
-        }
+        sb.append(String.format("//DEPS org.apache.camel:camel-cli-connector:%s%n", camelVersion));
         model.put("CamelDependencies", sb.toString());
 
         // use apache distribution of camel-jbang/github-resolver
@@ -1646,13 +1630,6 @@ public class Run extends CamelCommand implements CommandLifecycle {
         if (background) {
             cmds = BackgroundWait.withoutBackgroundOptions(cmds);
         }
-        if (mavenResolver.repos() != null) {
-            if (!VersionHelper.isGE(v, "3.18.1")) {
-                // --repos is not supported in 3.18.0 or older, so remove
-                cmds.remove("--repos=" + mavenResolver.repos());
-            }
-        }
-
         cmds.remove("--camel-version=" + camelVersion);
         // need to use jbang command to specify camel version
         List<String> jbangArgs = new ArrayList<>();

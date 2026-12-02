@@ -17,7 +17,8 @@
 package org.apache.camel.component.openai;
 
 import java.io.FileInputStream;
-import java.net.http.HttpRequest;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.security.KeyStore;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -42,6 +43,7 @@ import javax.net.ssl.X509TrustManager;
 import com.openai.client.OpenAIClient;
 import com.openai.client.okhttp.OpenAIOkHttpClient;
 import com.openai.core.Timeout;
+import com.openai.credential.BearerTokenCredential;
 import com.openai.models.chat.completions.ChatCompletionFunctionTool;
 import com.openai.models.decisions.Decision;
 import com.openai.models.decisions.DecisionCreateParams;
@@ -51,6 +53,7 @@ import io.modelcontextprotocol.client.transport.HttpClientSseClientTransport;
 import io.modelcontextprotocol.client.transport.HttpClientStreamableHttpTransport;
 import io.modelcontextprotocol.client.transport.ServerParameters;
 import io.modelcontextprotocol.client.transport.StdioClientTransport;
+import io.modelcontextprotocol.client.transport.customizer.McpSyncHttpClientRequestCustomizer;
 import io.modelcontextprotocol.json.McpJsonDefaults;
 import io.modelcontextprotocol.spec.McpClientTransport;
 import io.modelcontextprotocol.spec.McpSchema;
@@ -80,8 +83,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * LLM endpoint for chat completion, Responses API, embeddings, audio transcription, audio translation, and
- * text-to-speech using OpenAI-compatible APIs. The {@code openai} scheme is a supported alias.
+ * Send chat, Responses API, embeddings, audio, image, moderation and batch requests to OpenAI or an OpenAI-compatible
+ * server with the OpenAI Java SDK, and receive OpenAI webhook events.
  */
 @UriEndpoint(firstVersion = "4.17.0",
              scheme = "openai,llm",
@@ -160,7 +163,7 @@ import org.slf4j.LoggerFactory;
                                                           carriers = { Carrier.BYTES, Carrier.TEXT, Carrier.LIST }) },
                                    description = "The answer of chat-completion as text, also with outputClass or"
                                                  + " jsonSchema, where it is JSON text: unmarshal it to read its fields."
-                                                 + " With streaming, an Iterator of the chunks (text when MCP tools run in"
+                                                 + " With streaming, an Iterator of the chunks (text when tools run in"
                                                  + " a loop). With autoToolExecution=false, the tool calls the model asks"
                                                  + " for: an Optional of the List of tool calls, or a List of the function"
                                                  + " calls for responses. embeddings gives a vector (a List of Float), or a"
@@ -173,13 +176,19 @@ public class OpenAIEndpoint extends DefaultEndpoint {
 
     private static final Logger LOG = LoggerFactory.getLogger(OpenAIEndpoint.class);
 
+    /**
+     * The endpoint path of a Streamable HTTP server whose URL has no path, as in the MCP SDK.
+     */
+    private static final String DEFAULT_STREAMABLE_HTTP_ENDPOINT = "/mcp";
+    /**
+     * The endpoint path of an SSE server whose URL has no path, as in the MCP SDK.
+     */
+    private static final String DEFAULT_SSE_ENDPOINT = "/sse";
+
     @UriPath
     @Metadata(required = true,
-              description = "The operation to perform: 'chat-completion', 'decisions', 'responses', 'responses-retrieve', "
-                            + "'responses-cancel', 'batch', 'batch-retrieve', 'batch-cancel', 'batch-results', "
-                            + "'embeddings', 'tool-execution', 'audio-transcription', "
-                            + "'audio-translation', 'audio-speech', 'moderation', 'image-generation', "
-                            + "'image-edit', or 'webhook' (a consumer)")
+              description = "The operation to perform. All operations are producers, used in a to(), except webhook, "
+                            + "which receives the events that OpenAI posts to a webhook and is used in a from().")
     private OpenAIOperations operation;
 
     @UriParam
@@ -509,13 +518,20 @@ public class OpenAIEndpoint extends DefaultEndpoint {
 
     private McpClientTransport createMcpTransport(String serverName, String transportType, Map<String, String> props)
             throws Exception {
-        // Resolve per-server OAuth token if configured
+        // Build a per-request customizer so the OAuth token is re-resolved on every request,
+        // allowing short-lived tokens to be refreshed when they expire.
         String mcpOauthProfile = props.get("oauthProfile");
-        HttpRequest.Builder authRequestBuilder = null;
+        McpSyncHttpClientRequestCustomizer oauthCustomizer = null;
         if (ObjectHelper.isNotEmpty(mcpOauthProfile)) {
-            String token = OAuthHelper.resolveOAuthToken(getCamelContext(), mcpOauthProfile);
-            authRequestBuilder = HttpRequest.newBuilder()
-                    .header("Authorization", "Bearer " + token);
+            oauthCustomizer = (requestBuilder, method, uri, body, context) -> {
+                try {
+                    String token = OAuthHelper.resolveOAuthToken(getCamelContext(), mcpOauthProfile);
+                    requestBuilder.header("Authorization", "Bearer " + token);
+                } catch (Exception e) {
+                    throw new RuntimeException(
+                            "Failed to resolve OAuth token for MCP server '" + serverName + "': " + e.getMessage(), e);
+                }
+            };
         }
 
         return switch (transportType) {
@@ -536,9 +552,11 @@ public class OpenAIEndpoint extends DefaultEndpoint {
                 if (url == null) {
                     throw new IllegalArgumentException("mcpServer." + serverName + ".url is required for sse transport");
                 }
-                HttpClientSseClientTransport.Builder sseBuilder = HttpClientSseClientTransport.builder(url);
-                if (authRequestBuilder != null) {
-                    sseBuilder.requestBuilder(authRequestBuilder);
+                McpServerUrl serverUrl = splitMcpServerUrl(serverName, url, DEFAULT_SSE_ENDPOINT);
+                HttpClientSseClientTransport.Builder sseBuilder = HttpClientSseClientTransport.builder(serverUrl.baseUri())
+                        .sseEndpoint(serverUrl.endpoint());
+                if (oauthCustomizer != null) {
+                    sseBuilder.addHttpRequestCustomizer(oauthCustomizer);
                 }
                 yield sseBuilder.build();
             }
@@ -548,14 +566,16 @@ public class OpenAIEndpoint extends DefaultEndpoint {
                     throw new IllegalArgumentException(
                             "mcpServer." + serverName + ".url is required for streamableHttp transport");
                 }
+                McpServerUrl serverUrl = splitMcpServerUrl(serverName, url, DEFAULT_STREAMABLE_HTTP_ENDPOINT);
                 HttpClientStreamableHttpTransport.Builder transportBuilder
-                        = HttpClientStreamableHttpTransport.builder(url);
+                        = HttpClientStreamableHttpTransport.builder(serverUrl.baseUri())
+                                .endpoint(serverUrl.endpoint());
                 List<String> protocolVersions = parseMcpProtocolVersions();
                 if (protocolVersions != null) {
                     transportBuilder.supportedProtocolVersions(protocolVersions);
                 }
-                if (authRequestBuilder != null) {
-                    transportBuilder.requestBuilder(authRequestBuilder);
+                if (oauthCustomizer != null) {
+                    transportBuilder.addHttpRequestCustomizer(oauthCustomizer);
                 }
                 yield transportBuilder.build();
             }
@@ -563,6 +583,47 @@ public class OpenAIEndpoint extends DefaultEndpoint {
                     "Unknown transport type '" + transportType + "' for mcpServer." + serverName
                                                           + ". Supported: stdio, sse, streamableHttp");
         };
+    }
+
+    /**
+     * The URL of an MCP server, split into the base URI and the endpoint that the HTTP transports of the MCP SDK take.
+     * Package-private for tests.
+     */
+    record McpServerUrl(String baseUri, String endpoint) {
+    }
+
+    /**
+     * Splits the URL of an MCP server into the base URI (scheme and authority) and the endpoint that the HTTP
+     * transports of the MCP SDK take.
+     * <p>
+     * The transports resolve their endpoint, {@code /mcp} or {@code /sse} by default, against the base URI they are
+     * given, which replaces the path and the query of that URI. The URL is therefore not passed as the base URI, so
+     * that a server served under another path, for example {@code http://host:8080/api/mcp}, is reached. The endpoint
+     * is the absolute URL of the MCP endpoint, path and query included, as a path that starts with {@code //} would
+     * otherwise be read as the authority of another server. A URL without a path, such as {@code http://host:8080},
+     * uses the default endpoint of the transport. Package-private for tests.
+     */
+    static McpServerUrl splitMcpServerUrl(String serverName, String url, String defaultEndpoint) {
+        URI uri;
+        try {
+            uri = new URI(url);
+        } catch (URISyntaxException e) {
+            throw new IllegalArgumentException(
+                    "mcpServer." + serverName + ".url is not a valid URL: " + e.getReason(), e);
+        }
+        if (uri.getScheme() == null || uri.getRawAuthority() == null) {
+            throw new IllegalArgumentException(
+                    "mcpServer." + serverName + ".url must be an absolute URL, such as http://localhost:8080"
+                                               + defaultEndpoint);
+        }
+
+        String baseUri = uri.getScheme() + "://" + uri.getRawAuthority();
+        String path = uri.getRawPath();
+        if (path == null || path.isEmpty() || "/".equals(path)) {
+            path = defaultEndpoint;
+        }
+        String query = uri.getRawQuery() != null ? "?" + uri.getRawQuery() : "";
+        return new McpServerUrl(baseUri, baseUri + path + query);
     }
 
     /**
@@ -874,13 +935,37 @@ public class OpenAIEndpoint extends DefaultEndpoint {
         }
     }
 
-    protected OpenAIClient createClient() throws Exception {
-        String apiKey = resolveApiKey();
+    /**
+     * The key of a client without a key: the SDK needs a credential to build the client, and the Authorization header
+     * it would go into is removed, so it is never sent (and never logged).
+     */
+    private static final String NO_API_KEY = "camel-openai-no-api-key";
 
+    protected OpenAIClient createClient() throws Exception {
         OpenAIOkHttpClient.Builder builder = OpenAIOkHttpClient.builder();
 
-        if (ObjectHelper.isNotEmpty(apiKey)) {
-            builder.apiKey(apiKey);
+        if (ObjectHelper.isNotEmpty(configuration.getOauthProfile())) {
+            // Use a Supplier-based credential so the token is re-resolved on every request,
+            // allowing short-lived OAuth tokens to be refreshed when they expire.
+            String profile = configuration.getOauthProfile();
+            builder.credential(BearerTokenCredential.create(
+                    () -> {
+                        try {
+                            return OAuthHelper.resolveOAuthToken(getCamelContext(), profile);
+                        } catch (Exception e) {
+                            throw new RuntimeException("Failed to resolve OAuth token for profile: " + profile, e);
+                        }
+                    }));
+        } else {
+            String apiKey = resolveApiKey();
+            if (ObjectHelper.isNotEmpty(apiKey)) {
+                builder.apiKey(apiKey);
+            } else {
+                // no key, such as for a local server (Ollama, vLLM, LM Studio): the SDK needs a credential, so a
+                // placeholder is given, and its Authorization header is removed, so the requests are sent without one
+                builder.apiKey(NO_API_KEY);
+                builder.removeHeaders("Authorization");
+            }
         }
 
         builder.baseUrl(ObjectHelper.notNullOrEmpty(configuration.getBaseUrl(), "baseUrl"));
@@ -1031,14 +1116,11 @@ public class OpenAIEndpoint extends DefaultEndpoint {
     }
 
     protected String resolveApiKey() throws Exception {
-        // Priority: URI parameter > OAuth profile > environment variable > system property
+        // Priority: configuration property (apiKey) > environment variable > system property
+        // OAuth profile is handled separately in createClient() via BearerTokenCredential.create(Supplier)
+        // so that tokens are re-resolved on every request rather than once at startup.
         if (ObjectHelper.isNotEmpty(configuration.getApiKey())) {
             return configuration.getApiKey();
-        }
-
-        // Try OAuth profile if configured
-        if (ObjectHelper.isNotEmpty(configuration.getOauthProfile())) {
-            return resolveOAuthToken();
         }
 
         String envApiKey = System.getenv("OPENAI_API_KEY");
@@ -1047,10 +1129,6 @@ public class OpenAIEndpoint extends DefaultEndpoint {
         }
 
         return System.getProperty("openai.api.key");
-    }
-
-    private String resolveOAuthToken() throws Exception {
-        return OAuthHelper.resolveOAuthToken(getCamelContext(), configuration.getOauthProfile());
     }
 
     public OpenAIOperations getOperation() {

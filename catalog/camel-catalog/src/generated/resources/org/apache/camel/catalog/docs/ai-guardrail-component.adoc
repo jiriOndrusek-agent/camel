@@ -1,0 +1,414 @@
+= AI Guardrail Component
+:doctitle: AI Guardrail
+:shortname: ai-guardrail
+:artifactid: camel-ai-guardrail
+:description: A Camel route that checks the user text before it reaches an AI model, or the answer of the model.
+:since: 4.25
+:supportlevel: Preview
+:tabs-sync-option:
+:component-header: Only consumer is supported
+//Manually maintained attributes
+:group: AI
+
+*Since Camel {since}*
+
+*{component-header}*
+
+The AI Guardrail component makes a Camel route a guardrail: it checks the user text before it reaches an AI model
+(`type=input`), or the answer of the model (`type=output`). Guardrails are attached by tag, like
+xref:ai-tool-component.adoc[AI Tool] routes.
+
+It is a new way to write LangChain4j guardrails, not a second guardrail system: the outcomes and the chain rules are
+those of LangChain4j, and the routes run as LangChain4j `InputGuardrail` and `OutputGuardrail`. They complement the
+built-in guardrail classes of `camel-langchain4j-agent-api` (`PiiDetectorGuardrail`, `PromptInjectionGuardrail`,
+`KeywordFilterGuardrail`, `InputLengthGuardrail`, `SensitiveDataOutputGuardrail` and others), which cover local checks:
+use a route for what a class cannot do, such as asking a moderation service.
+
+Maven users will need to add the following dependency to their `pom.xml`
+for this component:
+
+[source,xml]
+----
+<dependency>
+    <groupId>org.apache.camel</groupId>
+    <artifactId>camel-ai-guardrail</artifactId>
+    <version>x.x.x</version>
+    <!-- use the same version as your Camel core version -->
+</dependency>
+----
+
+== URI format
+
+----
+ai-guardrail:name?type=input|output&tags=tag1,tag2[&order=10][&implicitSuccess=true][&timeout=30000]
+ai-guardrail:name?configuration=#bean
+----
+
+// component options: START
+include::partial$component-configure-options.adoc[]
+include::partial$component-endpoint-options.adoc[]
+include::partial$component-endpoint-headers.adoc[]
+// component options: END
+
+== Usage
+
+A guardrail route gets the text as the body and returns its verdict in the `CamelAiGuardrailOutcome` header. The
+outcome is required: set it on every path of the route.
+
+Ask a moderation service:
+
+[source,java]
+----
+from("ai-guardrail:moderation?type=input&tags=support")
+    .to("http:moderation-service/check")
+    .choice()
+        .when(jsonpath("$.flagged").isEqualTo(false))
+            .setHeader("CamelAiGuardrailOutcome", constant("success"))
+        .otherwise()
+            .setHeader("CamelAiGuardrailOutcome", constant("failure"))
+            .setHeader("CamelAiGuardrailMessage", constant("Rejected by moderation"))
+    .end();
+----
+
+A local check, with an explicit outcome on both branches:
+
+[tabs]
+====
+Java::
++
+[source,java]
+----
+from("ai-guardrail:no-ssn?type=input&tags=support&order=10")
+    .choice()
+        .when(body().regex("(?s).*\\b\\d{3}-\\d{2}-\\d{4}\\b.*"))
+            .setHeader("CamelAiGuardrailOutcome", constant("failure"))
+            .setHeader("CamelAiGuardrailMessage", constant("SSN is not allowed"))
+        .otherwise()
+            .setHeader("CamelAiGuardrailOutcome", constant("success"))
+    .end();
+----
+
+XML::
++
+[source,xml]
+----
+<route>
+  <from uri="ai-guardrail:no-ssn?type=input&amp;tags=support&amp;order=10"/>
+  <choice>
+    <when>
+      <simple>${body} regex '(?s).*\b\d{3}-\d{2}-\d{4}\b.*'</simple>
+      <setHeader name="CamelAiGuardrailOutcome">
+        <constant>failure</constant>
+      </setHeader>
+      <setHeader name="CamelAiGuardrailMessage">
+        <constant>SSN is not allowed</constant>
+      </setHeader>
+    </when>
+    <otherwise>
+      <setHeader name="CamelAiGuardrailOutcome">
+        <constant>success</constant>
+      </setHeader>
+    </otherwise>
+  </choice>
+</route>
+----
+
+YAML::
++
+[source,yaml]
+----
+- from:
+    uri: ai-guardrail:no-ssn
+    parameters:
+      type: input
+      tags: support
+      order: 10
+    steps:
+      - choice:
+          when:
+            - simple: "${body} regex '(?s).*\\b\\d{3}-\\d{2}-\\d{4}\\b.*'"
+              steps:
+                - setHeader:
+                    name: CamelAiGuardrailOutcome
+                    constant: failure
+                - setHeader:
+                    name: CamelAiGuardrailMessage
+                    constant: SSN is not allowed
+          otherwise:
+            steps:
+              - setHeader:
+                  name: CamelAiGuardrailOutcome
+                  constant: success
+----
+====
+
+With `implicitSuccess=true` a route that ends without an outcome passes the text, so a short route sets the outcome
+only to reject:
+
+[source,java]
+----
+from("ai-guardrail:no-ssn?type=input&tags=support&order=10&implicitSuccess=true")
+    .filter(body().regex("(?s).*\\b\\d{3}-\\d{2}-\\d{4}\\b.*"))
+        .setHeader("CamelAiGuardrailOutcome", constant("failure"))
+        .setHeader("CamelAiGuardrailMessage", constant("SSN is not allowed"));
+----
+
+Without it, a misspelled header name or a forgotten branch rejects the text instead of passing it.
+
+=== With a configuration bean
+
+The options can also come from an `AiGuardrailConfiguration` bean, given as the `configuration` option of the
+component or of an endpoint:
+
+* On the component, an option set on the component wins over the value of the bean, in whatever order the two are
+  set.
+* On an endpoint, an option set on the endpoint wins over the value of the bean. An option that neither the endpoint
+  nor the bean sets takes the value of the component.
+
+A number option equal to its default, or `implicitSuccess=false`, counts as not set.
+
+[source,java]
+----
+from("ai-guardrail:no-ssn?configuration=#supportInputGuardrail&order=10")
+    .to("direct:check-ssn");
+----
+
+=== What is checked
+
+* `input`: the current user message, as LangChain4j gives it to input guardrails. With a retrieval augmentor (RAG) it
+  is the message after augmentation, so it contains the retrieved content. Not the chat history, not the system
+  message. A message that is not a single text (an image, say) is fatal.
+* `output`: the final text answer of the model, after any tool calls. The result of a tool is not checked on its own,
+  but the final answer may quote it, and is checked.
+
+=== What the route receives
+
+The body is the text to check: the user text (`input`) or the model answer (`output`).
+The context is given as exchange properties, not headers:
+
+[width="100%",cols="1,3",options="header"]
+|===
+| Property | Value
+| `CamelAiGuardrailType` | `input` or `output`
+| `CamelAiGuardrailName` | the guardrail name
+| `CamelAiGuardrailMemoryId` | the chat memory id, when there is one
+| `CamelAiGuardrailUserMessage` | the user message the model answered (`output` only)
+| `CamelAiGuardrailInvocationParameters` | the invocation parameters of the call, a `Map`
+|===
+
+Each call runs on its own exchange, with no header of the caller.
+
+=== What the route returns
+
+The route sets the `CamelAiGuardrailOutcome` header (trimmed, case-insensitive):
+
+[width="100%",cols="1,3",options="header"]
+|===
+| Outcome | Result
+| `success` | the text passes unchanged
+| `rewrite` | the body replaces the text
+| `failure` | the text is rejected with `CamelAiGuardrailMessage`; the other guardrails of the chain still run
+| `fatal` | the text is rejected with `CamelAiGuardrailMessage`, and no other guardrail runs
+| absent | fatal (fail closed). With `implicitSuccess=true`: the text passes, unless the route failed (see below)
+| blank or `null` (such as an unset variable in `simple(...)`), unknown value | fatal (fail closed), always
+| route exception, timeout | fatal (fail closed)
+| exception handled by the error handler (`onException` with `handled(true)`, dead letter channel) | fatal (fail
+closed), whatever the outcome
+|===
+
+To turn an exception into an outcome, catch it with `doTry` / `doCatch` and set the outcome in the `doCatch`.
+
+With `implicitSuccess=true` and no outcome, the route must not have failed. These are fatal too:
+
+* an exception the route continues or catches: `onException` with `continued(true)`, `doCatch`;
+* a circuit breaker (Resilience4j, MicroProfile Fault Tolerance) whose call did not succeed: open, an ignored exception
+  (`ignoreException`), or a fallback;
+* a failure that a redelivery recovered: Camel keeps the caught exception on the exchange, and it cannot be told apart
+  from one the route caught.
+
+An explicit outcome wins over these. An exchange marked by `markRollbackOnly()` or `markRollbackOnlyLast()` is always
+fatal, whatever the outcome, and so is an exception handled by the error handler.
+
+A route that retries a flaky backend (such as with `maximumRedeliveries`) sets the outcome after checking the
+response, as in the moderation example. Never set `success` unconditionally: such a route passes every text, whatever
+the backend answered. Set the outcome as the last step, never before a step that can fail: a header set earlier is
+kept when a later failure is caught by `doCatch`.
+
+The body is the new text *only* with `rewrite`. A route that replaces the body, for example with the response of an
+HTTP call to a moderation service, does not change the prompt by accident.
+
+`retry` and `reprompt` (output guardrails) are not supported yet: they are fatal.
+
+=== Pitfalls
+
+The component cannot detect these cases, and the text passes:
+
+* an HTTP call with `throwExceptionOnFailure=false`: an error response is a normal message (check the response code
+  and body);
+* a circuit breaker fallback, a `doCatch` or an `onException` with `continued(true)` that replaces the response with a
+  default that looks valid: an explicit outcome wins over the caught failure. The error handler (`onException` with
+  `handled(true)`, dead letter channel) is not a pitfall: it fails closed, whatever the outcome;
+* a `success` set unconditionally, or before a step whose failure `doCatch` catches (see above);
+* with `implicitSuccess=true`, two circuit breakers in one route: a later successful one overwrites the failure signal
+  of an earlier one;
+* a masking route ordered before a blocking route hides the text from the blocker (see <<Order and tags>>);
+* a route of a type that an agent did not attach for the tag when it fixed its guardrails (see
+  <<Attaching the guardrails to a LangChain4j agent (transitional)>>): the agent does not run it until the agent
+  route is restarted (logged as a `WARN`).
+
+A route that is not started (also with `autoStartup=false`), stopped or suspended is not a pitfall: its calls fail
+closed (see <<Order and tags>>).
+
+=== Order and tags
+
+The guardrails of the tags of a call run by ascending `order` (a lower `order` runs first), then by name. A route
+under several tags of the call runs once. The chain follows LangChain4j:
+
+* `rewrite` passes the new text to the next guardrail. A masking route ordered before a blocking route hides the text
+  from the blocker: to block first, give the blocker the lower `order`.
+* `failure` keeps its message, and the next guardrail runs on the current text. At the end, all the messages form one
+  `failure`, joined by `; `.
+* `fatal` stops the chain at once.
+
+Each tag of a call needs at least one route of the type of the call: an input check on a tag with only `output` routes
+(or the other way round) is fatal, like a tag with no route at all. This check runs at call time, so for it routes may
+start later.
+
+A guardrail route that is not started (also with `autoStartup=false`), stopped or suspended is registered, and a call
+to its tags is fatal (`Guardrail '<name>' is not running`) until it starts. Only removing the route (`removeRoute`) or stopping the
+context deregisters it: the other routes of its tags then run without it. A graceful stop of the route (or of the
+context) lets the calls already admitted finish within the shutdown timeout; a new call meanwhile is fatal.
+
+=== Route guardrails and guardrail classes
+
+The route guardrails of a LangChain4j AI service run before its guardrail classes (such as `withInputGuardrailClasses`
+of an `AgentConfiguration`), and the classes get the rewritten text. After a route `failure` LangChain4j still runs
+the classes; after a `fatal` it does not.
+
+=== What the caller sees
+
+A rejected text ends the model call with the LangChain4j `InputGuardrailException` or `OutputGuardrailException`,
+whose message carries the `CamelAiGuardrailMessage` of the route. Never put the checked text in it. A fatal from the
+framework (timeout, route exception, ...) names the guardrail, never the exception text: the LangChain4j adapters do
+not pass the exception on, and log it at `DEBUG` only (it may quote the text). With the
+xref:langchain4j-agent-component.adoc[LangChain4j Agent] component, it is the exception of the exchange:
+
+[source,java]
+----
+onException(InputGuardrailException.class, OutputGuardrailException.class)
+    .handled(true)
+    .setBody(constant("Sorry, I cannot help with that."));
+----
+
+=== Timeout
+
+Each route waits at most its `timeout` (default 30 seconds, time in the queue included), then the call is fatal.
+There is no timeout for the whole chain: the worst case is the sum of the timeouts of its routes. Keep the timeouts
+inside the route (such as of an HTTP client) below it.
+
+=== Threads
+
+Each guardrail route has its own pool: `concurrency` calls run at once, and `queueCapacity` more wait. A call beyond
+them is rejected (fatal). With virtual threads (`camel.threads.virtual.enabled=true`) the route runs on virtual
+threads, with the same bounds.
+
+=== Monitoring
+
+A `failure` or `fatal` result fires an `org.apache.camel.component.ai.guardrail.AiGuardrailEvent`, an
+`org.apache.camel.ai.AiEvent` (a `CamelEvent` of type `Ai`, provider `ai-guardrail`). It carries the guardrail name,
+its tags and type, the outcome and a reason (`getReason()`): `FAILURE` and `FATAL` when the route returned them, or
+the fail-closed case (`NO_OUTCOME`, `ROUTE_ERROR`, `TIMEOUT`, `REJECTED`, `NOT_RUNNING`, `STOPPED`, `NO_ROUTE`, ...).
+It never carries the checked text, the message of the route or an exception, as they may quote the text. Register an
+`EventNotifier` to count or alert on them.
+
+The consumer of each guardrail route counts its calls since it was created: `CallCount`, `SuccessCount`,
+`RewriteCount`, `FailureCount`, `FatalCount` (timeouts and rejections included), `TimeoutCount` and
+`RejectedCount`. With `camel-management` they are attributes of the consumer MBean
+(`org.apache.camel:type=consumers,...`).
+
+=== Using the guardrails with LangChain4j
+
+`camel-langchain4j-core` has `CamelRouteInputGuardrail` and `CamelRouteOutputGuardrail` (package
+`org.apache.camel.component.langchain4j.core.guardrails`), the LangChain4j guardrails that run the routes of their
+tags. The adapters need `camel-langchain4j-core` (and `camel-ai-guardrail`). Pass them as instances to an AI service
+built with `AiServices.builder`:
+
+[source,java]
+----
+Assistant assistant = AiServices.builder(Assistant.class)
+        .chatModel(chatModel)
+        .inputGuardrails(new CamelRouteInputGuardrail(camelContext, List.of("support")))
+        .outputGuardrails(new CamelRouteOutputGuardrail(camelContext, List.of("support")))
+        .build();
+----
+
+==== Quarkus LangChain4j
+
+An AI service declared with `@RegisterAiService` takes guardrail classes, not instances. Declare a CDI bean that
+extends the adapter, with an `@Inject` constructor that passes the `CamelContext` and the tags, and list its class in
+`@InputGuardrails` or `@OutputGuardrails`:
+
+* Make the bean `@Singleton` or `@Dependent`, not `@ApplicationScoped`: the adapter has no no-arg constructor, which a
+  client proxy needs.
+* The LangChain4j processor of Camel Quarkus must accept guardrail classes without a no-arg constructor. Check that
+  your Camel Quarkus version does.
+* Streaming methods (returning `Multi`): Quarkus LangChain4j runs only the output guardrails declared with
+  `@OutputGuardrails`, not the instances set on the builder, so the answer is *not* checked by a builder-set output
+  guardrail; with an accumulator the route runs once per chunk. Do not rely on builder-set output guardrails with
+  streaming.
+* Input guardrails run on the caller thread and may wait up to the `timeout` of each route. Call the AI service from a
+  worker thread (such as a `@Blocking` endpoint), never from the event loop.
+
+An AI service that attaches no tag is not guarded: guarding is opt-in.
+
+=== Attaching the guardrails to a LangChain4j agent (transitional)
+
+The `guardrailTags` option of the xref:langchain4j-agent-component.adoc[LangChain4j Agent] component attaches the
+guardrail routes of its tags to the agent. It serves agents defined in YAML or XML until the AI service owns its
+guardrails, and may be replaced later.
+
+[source,java]
+----
+from("direct:support")
+    .to("langchain4j-agent:support?agentConfiguration=#supportAgentConfig&guardrailTags=support");
+----
+
+A tag may have `input` routes, `output` routes or both. Once the context has started all routes, the agent checks
+the prompt with the tags that have an `input` route, and the answer with the tags that have an `output` route, so the
+guardrail routes may be defined after the agent route. A tag with no route at all fails the startup. The startup logs
+one `INFO` line per tag:
+
+----
+ai-guardrail: agent support: tag 'support': input=1 route(s), output=0 route(s)
+----
+
+The split by type is fixed then: a type with no route at that moment is not checked by that agent until the agent
+route is restarted, for example an `output` route added at runtime. A route with `autoStartup=false` is registered
+when it is created, so it is attached, and the calls fail closed until it starts.
+When a route of a type the agent did not attach is registered later (added to the running context), it logs one
+`WARN`:
+
+----
+ai-guardrail: route 'answers' registered for tag 'support' type output after agent 'support' fixed its guardrails; the agent does not run it until its route is restarted
+----
+
+A call while the context still starts its routes (such as from a route that starts before the guardrail routes)
+checks both types for every tag, so a type with no route yet fails the call closed. A route removed later fails the
+call closed (`No input guardrail route for tag 'support'`). An agent route added to a running context, or restarted,
+splits its tags at its first call. A tag with no route then fails the calls closed and logs one `WARN` naming the
+tag; once a route of the tag is registered, the next call splits the tags again.
+
+=== Security
+
+* Guardrails fail closed: no outcome (unless `implicitSuccess=true`), a blank or unknown outcome, a route exception
+  (also one handled by the error handler, whatever the outcome; with `implicitSuccess=true` also a continued, caught
+  or redelivered one), a rollback-only exchange, a failed circuit breaker without an outcome, a timeout, a rejected
+  call, a route not started, stopped or suspended, or a tag with no route of the type rejects the text.
+* The checked text is untrusted. Never take an identity from it: use the memory id or the invocation parameters set
+  by the caller.
+* Guardrail routes are not tools: they are never exposed to the model or over MCP.
+* The component never logs the checked text. A route sends it wherever it is configured to, such as a moderation
+  service.
+* Guardrails check the user message and the final answer, not the result of a tool on its own. A tool that returns
+  external content (a web page, an e-mail, a document) can carry a prompt injection to the model. Treat tool results
+  as untrusted, and check them in the tool route itself.

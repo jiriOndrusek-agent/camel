@@ -18,7 +18,6 @@ package org.apache.camel.component.file.strategy;
 
 import java.io.File;
 import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
 
 import org.apache.camel.CamelContext;
 import org.apache.camel.CamelContextAware;
@@ -46,6 +45,9 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
         implements GenericFileExclusiveReadLockStrategy<File>, CamelContextAware {
 
     private static final Logger LOG = LoggerFactory.getLogger(FileIdempotentChangedRepositoryReadLockStrategy.class);
+    // exchange property (per file, see asReadLockKey) holding the key that acquireExclusiveReadLock added, so the
+    // release removes or confirms that same key whatever the route did to the headers the idempotentKey reads
+    private static final String READ_LOCK_IDEMPOTENT_KEY = "CamelFileLockIdempotentKey";
 
     private final FileChangedExclusiveReadLockStrategy changed;
     private GenericFileEndpoint<File> endpoint;
@@ -59,6 +61,7 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
     private int readLockIdempotentReleaseAsyncPoolSize;
     private ScheduledExecutorService readLockIdempotentReleaseExecutorService;
     private boolean shutdownExecutorService;
+    private final DelayedReadLockReleaseTasks delayedReleaseTasks = new DelayedReadLockReleaseTasks();
 
     public FileIdempotentChangedRepositoryReadLockStrategy() {
         this.changed = new FileChangedExclusiveReadLockStrategy();
@@ -87,6 +90,7 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
 
         // check if we can begin on this file
         String key = asKey(exchange, file);
+        exchange.setProperty(asReadLockKey(file, READ_LOCK_IDEMPOTENT_KEY), key);
         boolean answer = false;
         try {
             answer = idempotentRepository.add(exchange, key);
@@ -101,6 +105,9 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
         }
 
         if (answer) {
+            // the key is ours from now on: if the changed check or the remove below throws, the abort that follows
+            // removes it
+            exchange.setProperty(asReadLockKey(file, Exchange.FILE_LOCK_IDEMPOTENT_ACQUIRED), true);
             // if we acquired during idempotent then check changed also
             answer = changed.acquireExclusiveReadLock(operations, file, exchange);
             if (!answer) {
@@ -126,7 +133,7 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
         boolean acquired
                 = exchange.getProperty(asReadLockKey(file, Exchange.FILE_LOCK_IDEMPOTENT_ACQUIRED), false, Boolean.class);
         if (acquired) {
-            String key = asKey(exchange, file);
+            String key = asAcquiredKey(exchange, file);
             idempotentRepository.remove(exchange, key);
         }
         changed.releaseExclusiveReadLockOnAbort(operations, file, exchange);
@@ -136,7 +143,7 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
     public void releaseExclusiveReadLockOnRollback(
             GenericFileOperations<File> operations, GenericFile<File> file, Exchange exchange)
             throws Exception {
-        String key = asKey(exchange, file);
+        String key = asAcquiredKey(exchange, file);
         Runnable r = () -> {
             if (removeOnRollback) {
                 idempotentRepository.remove(exchange, key);
@@ -156,10 +163,11 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
     }
 
     private void delayOrScheduleLockRelease(Runnable r) throws InterruptedException {
-        if (readLockIdempotentReleaseDelay > 0 && readLockIdempotentReleaseExecutorService != null) {
+        ScheduledExecutorService executorService = readLockIdempotentReleaseExecutorService;
+        if (readLockIdempotentReleaseDelay > 0 && executorService != null) {
             LOG.debug("Scheduling read lock release task to run asynchronous delayed after {} millis",
                     readLockIdempotentReleaseDelay);
-            readLockIdempotentReleaseExecutorService.schedule(r, readLockIdempotentReleaseDelay, TimeUnit.MILLISECONDS);
+            delayedReleaseTasks.schedule(executorService, r, readLockIdempotentReleaseDelay);
         } else if (readLockIdempotentReleaseDelay > 0) {
             LOG.debug("Delaying read lock release task {} millis", readLockIdempotentReleaseDelay);
             Thread.sleep(readLockIdempotentReleaseDelay);
@@ -173,7 +181,7 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
     public void releaseExclusiveReadLockOnCommit(
             GenericFileOperations<File> operations, GenericFile<File> file, Exchange exchange)
             throws Exception {
-        String key = asKey(exchange, file);
+        String key = asAcquiredKey(exchange, file);
         Runnable r = () -> {
             if (removeOnCommit) {
                 idempotentRepository.remove(exchange, key);
@@ -340,6 +348,16 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
         return key;
     }
 
+    /**
+     * The key to release: the one that {@link #acquireExclusiveReadLock} added to the idempotent repository. The
+     * idempotentKey expression is not evaluated again, as the route may have changed the headers it reads (such as
+     * {@link Exchange#FILE_NAME}), which would release another key.
+     */
+    protected String asAcquiredKey(Exchange exchange, GenericFile<File> file) {
+        String key = exchange.getProperty(asReadLockKey(file, READ_LOCK_IDEMPOTENT_KEY), String.class);
+        return key != null ? key : asKey(exchange, file);
+    }
+
     private static String asReadLockKey(GenericFile<File> file, String key) {
         // use the copy from absolute path as that was the original path of the
         // file when the lock was acquired; e.g. if the file consumer uses preMove
@@ -364,10 +382,16 @@ public class FileIdempotentChangedRepositoryReadLockStrategy extends ServiceSupp
 
     @Override
     protected void doStop() throws Exception {
+        // run the delayed release tasks that are still waiting now, instead of waiting for their delay: shutting the
+        // thread pool down would drop them, and their keys would stay in the idempotent repository, so the files
+        // would never be picked up again
+        delayedReleaseTasks.runPending();
         if (shutdownExecutorService && readLockIdempotentReleaseExecutorService != null) {
             camelContext.getExecutorServiceManager().shutdownGraceful(readLockIdempotentReleaseExecutorService, 30000);
             readLockIdempotentReleaseExecutorService = null;
         }
+        // and the ones scheduled while the thread pool was shutting down
+        delayedReleaseTasks.runPending();
     }
 
 }

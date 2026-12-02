@@ -2,7 +2,7 @@
 :doctitle: Thrift
 :shortname: thrift
 :artifactid: camel-thrift
-:description: Call and expose remote procedures (RPC) with Apache Thrift data format and serialization mechanism.
+:description: Call and expose remote procedures (RPC) of Apache Thrift services.
 :since: 2.20
 :supportlevel: Stable
 :tabs-sync-option:
@@ -31,7 +31,7 @@ for this component:
 == URI format
 
 ----
-thrift://service[?options]
+thrift://host:port/service[?options]
 ----
 
 
@@ -192,6 +192,32 @@ context.getRegistry().bind("sslParams", sslParameters);
 
 from("thrift://0.0.0.0:1101/org.apache.camel.component.thrift.generated.Calculator?negotiationType=SSL&sslParameters=#sslParams&synchronous=true")
     .to("direct:thrift-service");
+----
+
+The producer builds its TLS connection from the full SSL context of `sslParameters`, the same as the consumer. All
+SSL settings apply: the key managers (client certificate for mTLS), trust managers, protocols, cipher suites, named
+groups, signature schemes and the post-quantum preference. Without trust managers, the JVM default trust store is used.
+The producer verifies that the server certificate matches the host name of the URI.
+
+For mTLS (the producer sends a client certificate), configure the key managers of `sslParameters` with the client
+certificate and key, and the trust managers with the CA that signed the server certificate, and add
+`synchronous=true`:
+
+[source,java]
+----
+KeyManagersParameters keyManagers = new KeyManagersParameters();
+keyManagers.setKeyStore(keyStore);
+keyManagers.setKeyPassword("keyPassword");
+
+TrustManagersParameters trustManagers = new TrustManagersParameters();
+trustManagers.setKeyStore(trustStore);
+
+SSLContextParameters sslParameters = new SSLContextParameters();
+sslParameters.setKeyManagers(keyManagers);
+sslParameters.setTrustManagers(trustManagers);
+context.getRegistry().bind("sslParams", sslParameters);
+
+to("thrift://server:9090/org.example.Calculator?negotiationType=SSL&sslParameters=#sslParams&synchronous=true");
 ----
 
 == Errors sent to the client

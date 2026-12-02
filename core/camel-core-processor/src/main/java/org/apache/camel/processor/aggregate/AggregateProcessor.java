@@ -137,6 +137,12 @@ public class AggregateProcessor extends BaseProcessorSupport
     private ExceptionHandler exceptionHandler;
     private AggregationRepository aggregationRepository;
     private Map<String, String> closedCorrelationKeys;
+    // with optimistic locking: the correlation keys that a completion is closing (it removes the group from the
+    // repository, or checks that the key has no group), until they are put in closedCorrelationKeys (correlation key ->
+    // number of such completions)
+    private final Map<String, Integer> closingCorrelationKeys = new ConcurrentHashMap<>();
+    // with optimistic locking: the correlation keys that an exchange is closing on its own (its group was never stored)
+    private final Set<String> closingAloneCorrelationKeys = ConcurrentHashMap.newKeySet();
     private final Set<String> batchConsumerCorrelationKeys = new ConcurrentSkipListSet<>();
     private final Set<String> inProgressCompleteExchanges = ConcurrentHashMap.newKeySet();
     private final WaitableInteger inProgressCount = new WaitableInteger();
@@ -163,7 +169,8 @@ public class AggregateProcessor extends BaseProcessorSupport
     private final AtomicLong discarded = new AtomicLong();
     private final AtomicBoolean recoveryInProgress = new AtomicBoolean(false);
 
-    // keep booking about redelivery
+    // keep booking about redelivery (the counter is only read and written by the recover task, and the recover checks
+    // of two starts of the route do not overlap, see recoveryInProgress)
     private static class RedeliveryData {
         int redeliveryCounter;
     }
@@ -581,6 +588,9 @@ public class AggregateProcessor extends BaseProcessorSupport
 
         Exchange answer;
         Exchange originalExchange = aggregationRepository.get(newExchange.getContext(), key);
+        if (optimisticLocking && closedCorrelationKeys != null) {
+            checkClosedCorrelationKey(key, newExchange);
+        }
         Exchange oldExchange = originalExchange;
 
         Integer size = 1;
@@ -636,9 +646,11 @@ public class AggregateProcessor extends BaseProcessorSupport
             newExchange.removeProperty(ExchangePropertyKey.AGGREGATED_CORRELATION_KEY);
         }
 
+        boolean preCompleted = false;
         if (preCompletion && complete != null) {
             // need to pre complete the current group before we aggregate
             doAggregationComplete(complete, list, key, originalExchange, oldExchange, false);
+            preCompleted = true;
             // as we complete the current group eager, we should indicate the new group is not complete
             complete = null;
             // and clear old/original exchange as we start on a new group
@@ -714,6 +726,9 @@ public class AggregateProcessor extends BaseProcessorSupport
             }
             // only need to update aggregation repository if we are not complete
             doAggregationRepositoryAdd(newExchange.getContext(), key, originalExchange, answer);
+            if (originalExchange == null && !preCompleted && optimisticLocking && closedCorrelationKeys != null) {
+                checkClosedCorrelationKeyAfterNewGroup(key, answer, newExchange);
+            }
             if (spooled != null && isKeepingReferences()) {
                 // the group keeps the references until it is completed (see doOnCompletion)
                 groupSpooledStreamCaches.computeIfAbsent(key, k -> new SpooledStreamCaches()).add(spooled.take());
@@ -730,6 +745,95 @@ public class AggregateProcessor extends BaseProcessorSupport
         }
 
         LOG.trace("onAggregation +++  end  +++ with correlation key: {}", key);
+    }
+
+    /**
+     * With optimistic locking, checks the correlation key again after the group was read from the repository.
+     * <p>
+     * The check before the read is not enough, as there is no lock: a completion can remove the group from the
+     * repository after that check, and close the key only after the read, which then finds no group and would start a
+     * new group for the closed key. A completion therefore marks the key as closing before it removes the group (see
+     * {@link #onCompletion(String, Exchange, Exchange, boolean, boolean)}), and this check runs after the read: if the
+     * read found no group because a completion removed it, the key is seen as closing or closed. If the read found the
+     * group, adding to it fails when a completion removes it (optimistic locking), and is tried again.
+     * <p>
+     * The closing keys are read before the closed keys, as a completion closes the key before it ends the closing.
+     */
+    private void checkClosedCorrelationKey(String key, Exchange exchange) throws ClosedCorrelationKeyException {
+        if (closingCorrelationKeys.containsKey(key)) {
+            // the completion may still fail (optimistic locking) and leave the key open, so try again, and the next
+            // attempt is rejected once the key is closed
+            LOG.trace("The group with correlation key: {} is being completed, will try again", key);
+            throw new OptimisticLockingAggregationRepository.OptimisticLockingException();
+        }
+        if (closedCorrelationKeys.containsKey(key)) {
+            throw new ClosedCorrelationKeyException(key, exchange);
+        }
+    }
+
+    /**
+     * With optimistic locking, checks the correlation key again after a new group was added to the repository.
+     * <p>
+     * The read of the repository may be older than the add: another exchange may have completed the key in between,
+     * either on its own (its group was never stored) or by removing a group that was stored after the read. The add
+     * then succeeds, as the key has no group, and would start a group for the closed key. A completion marks the key as
+     * closing before it removes the group, or before it checks that the key has no group (see
+     * {@link #onCompletion(String, Exchange, Exchange, boolean, boolean)}), so either this check sees the key as
+     * closing or closed, or that completion sees this group and does not complete on its own. If the key is closing or
+     * closed, the new group is removed again and the exchange is tried again or rejected. If the group can no longer be
+     * removed, it was changed or completed by another thread, with this exchange in it, so the add stands.
+     * <p>
+     * This only guarantees at most one aggregate per closed key, not progress: an exchange that completes on its own
+     * and an exchange that adds a new group can both back off in the same round (each sees the other), and their next
+     * attempts sort it out by timing.
+     */
+    private void checkClosedCorrelationKeyAfterNewGroup(String key, Exchange group, Exchange exchange)
+            throws ClosedCorrelationKeyException {
+        boolean closing = closingCorrelationKeys.containsKey(key);
+        if (!closing && !closedCorrelationKeys.containsKey(key)) {
+            return;
+        }
+        // read the group again, as a repository may need what it reads to remove it (such as a version), and remove
+        // it only while it is still the group of only this exchange
+        Exchange current = aggregationRepository.get(exchange.getContext(), key);
+        if (current == null || !current.getExchangeId().equals(group.getExchangeId())
+                || current.getProperty(ExchangePropertyKey.AGGREGATED_SIZE, 0, Integer.class) != 1) {
+            return;
+        }
+        // as for a discarded group: a recoverable repository moves the exchange to its completed store when it is
+        // removed, so it is marked as being completed until it is confirmed, and the recover task does not send it
+        boolean recoverable = isRecoverableRepository();
+        String exchangeId = current.getExchangeId();
+        if (recoverable) {
+            markCompleting(exchangeId);
+        }
+        try {
+            current.setProperty(ExchangePropertyKey.AGGREGATED_CORRELATION_KEY, key);
+            try {
+                aggregationRepository.remove(exchange.getContext(), key, current);
+            } catch (OptimisticLockingAggregationRepository.OptimisticLockingException e) {
+                // usually another thread changed or completed the group, with this exchange in it. A repository whose
+                // remove cannot match a group it read again fails here too, and then this check does not protect the key
+                LOG.debug("The new group with correlation key: {} was added while the key was closed or being closed,"
+                          + " and cannot be removed again (the repository reports it as changed): the add stands",
+                        key);
+                return;
+            }
+            if (recoverable) {
+                confirmDiscarded(current);
+            } else {
+                aggregationRepository.confirm(exchange.getContext(), exchangeId);
+            }
+        } finally {
+            if (recoverable) {
+                unmarkCompleting(exchangeId);
+            }
+        }
+        LOG.trace("The new group with correlation key: {} was added while the key was closed or being closed", key);
+        if (closing) {
+            throw new OptimisticLockingAggregationRepository.OptimisticLockingException();
+        }
+        throw new ClosedCorrelationKeyException(key, exchange);
     }
 
     protected void doAggregationComplete(
@@ -938,11 +1042,39 @@ public class AggregateProcessor extends BaseProcessorSupport
         if (completing) {
             markCompleting(aggregated.getExchangeId());
         }
+        // with optimistic locking there is no lock, so the key is marked as closing from before the group is removed
+        // until the key is closed (or the remove failed), see checkClosedCorrelationKey. The mark is kept apart from
+        // the closed keys, so a remove that fails (the group was changed or completed by another thread) never reopens
+        // a key that another completion has closed, and a bounded (LRU) closed keys cache cannot evict it.
+        final boolean closing = optimisticLocking && closedCorrelationKeys != null;
+        // a group that was never stored is completed by this exchange on its own, with no repository call to fail if
+        // the key changed since the read, so at most one exchange of a key at a time does this
+        final boolean alone = closing && original == null;
+        if (alone && !closingAloneCorrelationKeys.add(key)) {
+            throw new OptimisticLockingAggregationRepository.OptimisticLockingException();
+        }
+        if (closing) {
+            closingCorrelationKeys.merge(key, 1, Integer::sum);
+        }
         Exchange answer = null;
         try {
+            if (alone && (aggregationRepository.get(aggregated.getContext(), key) != null
+                    || closingCorrelationKeys.getOrDefault(key, 0) > 1 || closedCorrelationKeys.containsKey(key))) {
+                // since this exchange read the repository, another exchange has started a group for the key (see
+                // checkClosedCorrelationKeyAfterNewGroup), or another completion is closing or has closed the key: try
+                // again, to aggregate with that group or to be rejected, instead of closing the key on its own
+                LOG.trace("The correlation key: {} has changed since it was read, will try again", key);
+                throw new OptimisticLockingAggregationRepository.OptimisticLockingException();
+            }
             answer = doOnCompletion(key, original, aggregated, fromTimeout, aggregateFailed);
             return answer;
         } finally {
+            if (closing) {
+                closingCorrelationKeys.computeIfPresent(key, (k, count) -> count > 1 ? count - 1 : null);
+            }
+            if (alone) {
+                closingAloneCorrelationKeys.remove(key);
+            }
             if (completing && answer == null) {
                 // not removed, or not to be sent
                 unmarkCompleting(aggregated.getExchangeId());
@@ -1024,13 +1156,47 @@ public class AggregateProcessor extends BaseProcessorSupport
         // discard due timeout
         LOG.debug("Aggregation for correlation key {} discarding aggregated exchange: {}", key, aggregated);
         // must confirm the discarded exchange
-        aggregationRepository.confirm(aggregated.getContext(), aggregated.getExchangeId());
+        if (isRecoverableRepository()) {
+            confirmDiscarded(aggregated);
+        } else {
+            aggregationRepository.confirm(aggregated.getContext(), aggregated.getExchangeId());
+        }
         // and remove redelivery state as well
         redeliveryState.remove(aggregated.getExchangeId());
         // and release the references that the discarded exchange holds to spooled stream caches (only those, as the
         // other on completions of the exchange are left as they are when it is not discarded)
         releaseSpooledStreamCaches(aggregated);
         // the completion was from timeout and we should just discard it
+    }
+
+    /**
+     * Confirms a discarded exchange, which a recoverable repository has moved to its completed store. When the confirm
+     * fails, the exchange is kept as not confirmed, as a processed exchange (see AggregateOnCompletion), so the recover
+     * task tries to confirm it again instead of recovering it and sending it.
+     */
+    private void confirmDiscarded(Exchange aggregated) {
+        String exchangeId = aggregated.getExchangeId();
+        boolean confirmed;
+        try {
+            confirmed = ((RecoverableAggregationRepository) aggregationRepository).confirmWithResult(aggregated.getContext(),
+                    exchangeId);
+        } catch (VirtualMachineError e) {
+            // left as before: a JVM-level failure is not handled here
+            throw e;
+        } catch (RuntimeException | Error e) {
+            LOG.warn("Error confirming the aggregated exchange with id: {}, which was discarded. It is kept as not"
+                     + " confirmed: the recover task will try to confirm it again, and will not send it.",
+                    exchangeId, e);
+            confirmed = false;
+        }
+        if (!confirmed) {
+            // the exchange is still marked as being completed, so a recover check cannot recover it before this: a
+            // check that has already taken its snapshot must see it as well, as onSubmitCompletion does
+            unconfirmedCompleteExchanges.add(exchangeId);
+            if (recoveryInProgress.get()) {
+                inProgressCompleteExchangesForRecoveryTask.add(exchangeId);
+            }
+        }
     }
 
     /**
@@ -1114,12 +1280,11 @@ public class AggregateProcessor extends BaseProcessorSupport
         for (Exchange agg : aggregated) {
             try {
                 onSubmitCompletion(key, agg);
-            } catch (VirtualMachineError e) {
-                // left as before: a JVM-level failure is not handled here
-                throw e;
             } catch (RuntimeException | Error e) {
-                // also an Error of the aggregation strategy, as for an exception
-                if (failure == null) {
+                // also an Error of the aggregation strategy, as for an exception, but a VirtualMachineError is not hidden
+                // by the exception of an earlier group (CAMEL-27515)
+                if (failure == null || (ObjectHelper.getVirtualMachineError(e) != null
+                        && ObjectHelper.getVirtualMachineError(failure) == null)) {
                     failure = e;
                 }
             }
@@ -1857,6 +2022,9 @@ public class AggregateProcessor extends BaseProcessorSupport
                 // These are delivered but still in complete repository!
                 inProgressCompleteExchangesForRecoveryTask.addAll(unconfirmedCompleteExchanges);
                 final Set<String> exchangeIds = recoverable.scan(camelContext);
+                // the redelivery state is kept across a route stop and start: drop the state of the exchanges that are
+                // no longer in the repository (such as confirmed by another node), only this task adds to it
+                redeliveryState.keySet().retainAll(exchangeIds);
                 for (String exchangeId : exchangeIds) {
 
                     // we may shutdown while doing recovery
@@ -1966,8 +2134,9 @@ public class AggregateProcessor extends BaseProcessorSupport
                 // must catch and log exception (also an Error) otherwise the executor will not schedule next recover task
                 LOG.warn("Error during recover task. This exception is ignored.", e);
             } finally {
-                recoveryInProgress.set(false);
+                // clear the snapshot before a recover check of a new start can begin: it takes its own snapshot then
                 inProgressCompleteExchangesForRecoveryTask.clear();
+                recoveryInProgress.set(false);
             }
             LOG.trace("Recover check complete");
         }
@@ -2188,7 +2357,8 @@ public class AggregateProcessor extends BaseProcessorSupport
             closedCorrelationKeys.clear();
         }
         batchConsumerCorrelationKeys.clear();
-        redeliveryState.clear();
+        // the redelivery state is kept, so the recover task of the next start goes on counting the redeliveries of
+        // the exchanges still in the repository (it is cleared in doShutdown)
     }
 
     @Override
@@ -2270,6 +2440,7 @@ public class AggregateProcessor extends BaseProcessorSupport
         // cleanup when shutting down
         inProgressCompleteExchanges.clear();
         completingExchanges.clear();
+        redeliveryState.clear();
         inProgressCount.reset();
 
         if (shutdownExecutorService) {

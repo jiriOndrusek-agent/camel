@@ -16,15 +16,21 @@
  */
 package org.apache.camel.dsl.jbang.core.commands.kubernetes;
 
+import java.io.File;
 import java.io.FileInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.stream.Stream;
 
 import io.fabric8.kubernetes.api.model.Container;
+import io.fabric8.kubernetes.api.model.ContainerPort;
+import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
+import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.api.model.Service;
 import io.fabric8.kubernetes.api.model.ServicePort;
 import io.fabric8.kubernetes.api.model.Volume;
@@ -40,6 +46,7 @@ import org.apache.camel.dsl.jbang.core.common.CliException;
 import org.apache.camel.dsl.jbang.core.common.CliExitCode;
 import org.apache.camel.dsl.jbang.run.common.RuntimeType;
 import org.apache.camel.util.IOHelper;
+import org.apache.maven.artifact.versioning.ComparableVersion;
 import org.apache.maven.model.Model;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -969,6 +976,89 @@ class KubernetesExportTest extends KubernetesExportBaseTestSupport {
     }
 
     @ParameterizedTest
+    @SuppressWarnings("unchecked")
+    @MethodSource("runtimeProvider")
+    public void shouldAddPrometheusPodMonitor(RuntimeType rt) throws Exception {
+        // CAMEL-22104
+        KubernetesExport command = createCommand(new String[] { "classpath:route-service.yaml" },
+                "--trait", "prometheus.enabled=true",
+                "--trait", "prometheus.pod-monitor-labels=release=prometheus,team=orders",
+                "--runtime=" + rt.runtime());
+        Assertions.assertEquals(0, command.doCall());
+
+        Container container = getDeployment(rt).getSpec().getTemplate().getSpec().getContainers().get(0);
+        ContainerPort metrics = container.getPorts().stream()
+                .filter(p -> "management".equals(p.getName())).findFirst()
+                .orElseThrow(() -> new RuntimeCamelException("No management port: " + container.getPorts()));
+        Assertions.assertEquals(9876, metrics.getContainerPort());
+
+        GenericKubernetesResource podMonitor = getPodMonitor();
+        Assertions.assertEquals("monitoring.coreos.com/v1", podMonitor.getApiVersion());
+        Assertions.assertEquals("route-service", podMonitor.getMetadata().getName());
+        Assertions.assertEquals(Map.of("release", "prometheus", "team", "orders"), podMonitor.getMetadata().getLabels());
+        Map<String, Object> spec = (Map<String, Object>) podMonitor.getAdditionalProperties().get("spec");
+        Assertions.assertEquals(Map.of("matchLabels", Map.of(BaseTrait.KUBERNETES_LABEL_NAME, "route-service")),
+                spec.get("selector"));
+        Assertions.assertEquals(List.of(Map.of("port", "management", "path", "/observe/metrics")),
+                spec.get("podMetricsEndpoints"));
+    }
+
+    @Test
+    public void shouldAddPrometheusPortWithoutPodMonitor() throws Exception {
+        KubernetesExport command = createCommand(new String[] { "classpath:route-service.yaml" },
+                "--trait", "prometheus.enabled=true",
+                "--trait", "prometheus.pod-monitor=false",
+                "--trait", "prometheus.container-port=9100",
+                "--trait", "prometheus.container-port-name=metrics",
+                "--runtime=" + RuntimeType.main.runtime());
+        Assertions.assertEquals(0, command.doCall());
+
+        Container container = getDeployment(RuntimeType.main).getSpec().getTemplate().getSpec().getContainers().get(0);
+        Assertions.assertTrue(container.getPorts().stream()
+                .anyMatch(p -> "metrics".equals(p.getName()) && p.getContainerPort() == 9100), container.getPorts().toString());
+        Assertions.assertFalse(workingDir.toPath().resolve("src/main/jkube/podmonitor.yml").toFile().exists());
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void shouldScrapeTheHttpPortThatServesTheMetrics() throws Exception {
+        // the port of the metrics is the http port of the container: its name is kept, and no port is added
+        KubernetesExport command = createCommand(new String[] { "classpath:route-service.yaml" },
+                "--trait", "prometheus.enabled=true",
+                "--trait", "prometheus.container-port=8080",
+                "--runtime=" + RuntimeType.main.runtime());
+        Assertions.assertEquals(0, command.doCall());
+
+        Container container = getDeployment(RuntimeType.main).getSpec().getTemplate().getSpec().getContainers().get(0);
+        Assertions.assertEquals(1, container.getPorts().stream().filter(p -> p.getContainerPort() == 8080).count(),
+                container.getPorts().toString());
+        Map<String, Object> spec = (Map<String, Object>) getPodMonitor().getAdditionalProperties().get("spec");
+        Assertions.assertEquals(List.of(Map.of("port", "http", "path", "/observe/metrics")),
+                spec.get("podMetricsEndpoints"));
+    }
+
+    @Test
+    public void shouldRejectAPodMonitorLabelWithoutValue() throws Exception {
+        KubernetesExport command = createCommand(new String[] { "classpath:route-service.yaml" },
+                "--trait", "prometheus.enabled=true",
+                "--trait", "prometheus.pod-monitor-labels=release",
+                "--runtime=" + RuntimeType.main.runtime());
+        CliException e = Assertions.assertThrows(CliException.class, command::doCall);
+        Assertions.assertEquals(CliExitCode.USAGE, e.getExitCode());
+        Assertions.assertTrue(e.getMessage().contains("pod-monitor-labels as key=value"), e.getMessage());
+    }
+
+    private GenericKubernetesResource getPodMonitor() throws IOException {
+        File file = workingDir.toPath().resolve("src/main/jkube/podmonitor.yml").toFile();
+        Assertions.assertTrue(file.isFile(), "No PodMonitor: " + file);
+        try (FileInputStream fis = new FileInputStream(file)) {
+            HasMetadata resource = kubernetesClient.load(fis).items().get(0);
+            Assertions.assertEquals("PodMonitor", resource.getKind());
+            return (GenericKubernetesResource) resource;
+        }
+    }
+
+    @ParameterizedTest
     @MethodSource("runtimeProvider")
     public void shouldAddJolokiaSpec(RuntimeType rt) throws Exception {
         KubernetesExport command = createCommand(new String[] { "classpath:route-service.yaml" },
@@ -1047,6 +1137,132 @@ class KubernetesExportTest extends KubernetesExportBaseTestSupport {
         Assertions.assertEquals(0, exit);
 
         Assertions.assertTrue(hasIngress(rt));
+    }
+
+    @Test
+    public void shouldGenerateSpringBootWarForSpringBoot4() throws Exception {
+        assertSpringBootWarKubernetesProject(
+                "4.2.0", "spring-boot-starter-webmvc",
+                "mirror.gcr.io/library/tomcat:11.0-jdk21-temurin", null);
+    }
+
+    @Test
+    public void shouldGenerateSpringBootWarForSpringBoot3() throws Exception {
+        assertSpringBootWarKubernetesProject(
+                "3.5.0", "spring-boot-starter-web",
+                "mirror.gcr.io/library/tomcat:10.1-jdk21-temurin", "4.18.1");
+    }
+
+    @Test
+    public void shouldRejectUnsupportedSpringBootVersionForWarPackaging() throws Exception {
+        KubernetesExport command = createCommand(
+                new String[] { "classpath:myapp\\route.yaml" },
+                "--gav=examples:route:1.0.0",
+                "--runtime=spring-boot",
+                "--packaging=war",
+                "--spring-boot-version=5.0.0");
+
+        Assertions.assertEquals(1, command.doCall());
+        Assertions.assertFalse(workingDir.toPath().resolve("pom.xml").toFile().exists());
+    }
+
+    private void assertSpringBootWarKubernetesProject(
+            String springBootVersion, String expectedWebStarter, String expectedTomcatImage,
+            String camelSpringBootVersion)
+            throws Exception {
+
+        String[] options = camelSpringBootVersion == null
+                ? new String[] {
+                        "--gav=examples:route:1.0.0",
+                        "--runtime=spring-boot",
+                        "--packaging=war",
+                        "--spring-boot-version=" + springBootVersion,
+                        "--observe=true"
+                }
+                : new String[] {
+                        "--gav=examples:route:1.0.0",
+                        "--runtime=spring-boot",
+                        "--packaging=war",
+                        "--spring-boot-version=" + springBootVersion,
+                        "--camel-spring-boot-version=" + camelSpringBootVersion,
+                        "--observe=true"
+                };
+
+        KubernetesExport command = createCommand(
+                new String[] { "classpath:myapp\\route.yaml" }, options);
+
+        int exit = command.doCall();
+        Assertions.assertEquals(0, exit);
+
+        Model model = readMavenModel();
+        Assertions.assertEquals("war", model.getPackaging());
+
+        // Verify Tomcat WAR image assembly and inherited startup command.
+        String pomXml = Files.readString(workingDir.toPath().resolve("pom.xml"));
+
+        Assertions.assertTrue(
+                pomXml.contains(
+                        "<targetDir>/usr/local/tomcat/webapps</targetDir>"),
+                "WAR must be assembled into Tomcat webapps");
+
+        Assertions.assertTrue(
+                pomXml.contains("<destName>ROOT.war</destName>"),
+                "WAR must be deployed as ROOT.war");
+
+        Assertions.assertFalse(
+                pomXml.contains("<entryPoint>"),
+                "Tomcat base image entry point must not be overridden");
+
+        Assertions.assertFalse(
+                Files.exists(workingDir.toPath().resolve("src/main/scripts/run-java.sh")),
+                "The Tomcat image must use its inherited startup command, not run-java.sh");
+
+        Assertions.assertTrue(
+                model.getDependencies().stream()
+                        .anyMatch(d -> "org.springframework.boot".equals(d.getGroupId())
+                                && expectedWebStarter.equals(d.getArtifactId())),
+                "Expected dependency " + expectedWebStarter);
+
+        var tomcatDependency = model.getDependencies().stream()
+                .filter(d -> "org.springframework.boot".equals(d.getGroupId())
+                        && "spring-boot-starter-tomcat".equals(d.getArtifactId()))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Missing spring-boot-starter-tomcat"));
+
+        Assertions.assertEquals("provided", tomcatDependency.getScope());
+
+        Assertions.assertTrue(
+                model.getBuild().getPlugins().stream()
+                        .anyMatch(p -> "maven-war-plugin".equals(p.getArtifactId())),
+                "Missing maven-war-plugin");
+
+        Properties props = model.getProperties();
+        Assertions.assertEquals(expectedTomcatImage, props.getProperty("jkube.container-image.from"));
+        Assertions.assertEquals("jib", props.getProperty("jkube.build.strategy"));
+        Assertions.assertTrue(
+                new ComparableVersion(props.getProperty("jkube.version"))
+                        .compareTo(new ComparableVersion("1.20.0")) >= 0,
+                "JKube 1.20.0 or newer is required for Spring Boot Actuator probes");
+
+        Properties applicationProperties = getApplicationProperties(workingDir);
+        Assertions.assertEquals(
+                "/observe", applicationProperties.getProperty("management.endpoints.web.base-path"));
+        Assertions.assertEquals(
+                "true", applicationProperties.getProperty("management.endpoint.health.probes.enabled"));
+        Assertions.assertNull(applicationProperties.getProperty("management.server.port"));
+
+        Deployment deployment = getDeployment(RuntimeType.springBoot);
+        var containers = deployment.getSpec().getTemplate().getSpec().getContainers();
+        Assertions.assertEquals(1, containers.size());
+
+        Container container = containers.get(0);
+        Assertions.assertEquals("route", container.getName());
+        Assertions.assertEquals(8080, container.getPorts().get(0).getContainerPort());
+
+        // getDeployment() reads src/main/jkube/deployment.yml, which is the
+        // base resource generated by Camel's TraitCatalog.
+        // JKube adds the Spring Boot Actuator liveness and readiness probes
+        // when the generated project's k8s:resource goal is executed.
     }
 
 }

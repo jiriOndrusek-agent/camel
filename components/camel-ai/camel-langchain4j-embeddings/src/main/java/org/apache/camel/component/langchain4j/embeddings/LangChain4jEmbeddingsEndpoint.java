@@ -31,17 +31,19 @@ import org.apache.camel.spi.UriPath;
 import org.apache.camel.support.DefaultEndpoint;
 
 /**
- * LangChain4j Embeddings
+ * Compute the embedding of a text, or of a List of texts, with an embedding model of LangChain4j, to store in a vector
+ * database or to search one by similarity.
  */
 @UriEndpoint(firstVersion = "4.5.0", scheme = LangChain4jEmbeddings.SCHEME, title = "LangChain4j Embeddings",
              syntax = "langchain4j-embeddings:embeddingId", producerOnly = true, category = {
                      Category.AI
              }, headersClass = LangChain4jEmbeddingsHeaders.class)
 @BodyTypes(producerIn = @BodyType(value = { Carrier.TEXT, Carrier.BYTES, Carrier.STREAM, Carrier.FILE, Carrier.LIST },
-                                  description = "The text to embed: a String, bytes, a stream or a file read as text, or a"
-                                                + " LangChain4j TextSegment; or a non-empty List of them to embed in one batch."
-                                                + " Another body or List element, such as a Map or a POJO, fails, as does no"
-                                                + " body: convert it to text first"),
+                                  description = "The text to embed: a String, bytes, a stream, a file or another value"
+                                                + " Camel converts to its text, such as a char[], or a LangChain4j"
+                                                + " TextSegment; or a non-empty List of them to embed in one batch. A body or"
+                                                + " List element Camel reads only as its toString(), such as a Map or a POJO,"
+                                                + " fails, as does no body: marshal it first"),
            producerOut = @BodyType(value = Carrier.UNCHANGED,
                                    description = "The body is kept. The vector goes in the CamelLangChain4jEmbeddingsVector"
                                                  + " header as a float array, with the Embedding and the TextSegment in the"
@@ -51,7 +53,8 @@ import org.apache.camel.support.DefaultEndpoint;
                                                  + " headers instead"))
 public class LangChain4jEmbeddingsEndpoint extends DefaultEndpoint {
     @Metadata(required = true)
-    @UriPath(description = "The id")
+    @UriPath(description = "The name of the endpoint, any text that tells the endpoints apart. The producer does not"
+                           + " use it: it selects no model.")
     private final String embeddingId;
 
     @UriParam

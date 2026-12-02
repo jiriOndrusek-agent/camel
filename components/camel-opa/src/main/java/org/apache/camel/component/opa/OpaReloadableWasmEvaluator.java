@@ -32,6 +32,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Expression;
+import org.apache.camel.support.security.AuthorizationDecisionEvent.Engine;
 import org.apache.camel.util.ObjectHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -142,9 +143,9 @@ public final class OpaReloadableWasmEvaluator extends OpaPolicyEvaluator impleme
             String revision = null;
             try {
                 OpaWasmEvaluator.Bundle loaded = loader.load();
-                // computed before the validation, so content that loads but does not validate is remembered too
+                // Hash and validate one snapshot even when the loader reuses its module buffer.
+                loaded = new OpaWasmEvaluator.Bundle(loaded.wasm().clone(), loaded.data());
                 revision = revision(loaded);
-                OpaWasmEvaluator.Bundle bundle = immutableBundle(loaded);
                 synchronized (state) {
                     ensureOpen(generation);
                     if (active.revision.equals(revision)) {
@@ -161,7 +162,8 @@ public final class OpaReloadableWasmEvaluator extends OpaPolicyEvaluator impleme
                         return false;
                     }
                 }
-                replacement = factory.create(bundle);
+                // loaded is already this reload's own copy of the module, so only the data is checked here
+                replacement = factory.create(validData(loaded));
                 Snapshot previous;
                 synchronized (state) {
                     ensureOpen(generation);
@@ -268,7 +270,17 @@ public final class OpaReloadableWasmEvaluator extends OpaPolicyEvaluator impleme
     }
 
     @Override
+    protected Engine observationEngine() {
+        return Engine.OPA_WASM;
+    }
+
+    @Override
     protected Object evaluateDecision(Map<String, Object> input) throws Exception {
+        return evaluateDecision(input, null);
+    }
+
+    @Override
+    protected Object evaluateDecision(Map<String, Object> input, long[] poolWaitNanos) throws Exception {
         Snapshot snapshot;
         synchronized (state) {
             ensureOpen(-1);
@@ -276,7 +288,9 @@ public final class OpaReloadableWasmEvaluator extends OpaPolicyEvaluator impleme
             snapshot.readers++;
         }
         try {
-            return snapshot.evaluator.evaluateDecision(input);
+            return poolWaitNanos == null
+                    ? snapshot.evaluator.evaluateDecision(input)
+                    : snapshot.evaluator.evaluateDecision(input, poolWaitNanos);
         } finally {
             boolean drained;
             synchronized (state) {
@@ -311,13 +325,18 @@ public final class OpaReloadableWasmEvaluator extends OpaPolicyEvaluator impleme
     }
 
     private static OpaWasmEvaluator.Bundle immutableBundle(OpaWasmEvaluator.Bundle bundle) throws Exception {
+        validData(bundle);
+        return new OpaWasmEvaluator.Bundle(bundle.wasm().clone(), bundle.data());
+    }
+
+    private static OpaWasmEvaluator.Bundle validData(OpaWasmEvaluator.Bundle bundle) throws Exception {
         if (bundle.data() != null) {
             JsonNode data = MAPPER.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(bundle.data());
             if (data == null || data.isMissingNode()) {
                 throw new IllegalArgumentException("WASM bundle data must be a JSON document");
             }
         }
-        return new OpaWasmEvaluator.Bundle(bundle.wasm().clone(), bundle.data());
+        return bundle;
     }
 
     private static String revision(OpaWasmEvaluator.Bundle bundle) throws Exception {
