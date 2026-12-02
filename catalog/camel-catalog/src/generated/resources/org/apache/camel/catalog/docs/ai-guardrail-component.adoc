@@ -151,6 +151,20 @@ Assistant assistant = AiServices.builder(Assistant.class)
 A rejected text ends the call with the LangChain4j `InputGuardrailException` or `OutputGuardrailException`, whose
 message carries `CamelAiGuardrailMessage`. Never put the checked text in it.
 
+=== Attaching the guardrails to a LangChain4j agent (transitional)
+
+The `guardrailTags` option of the xref:langchain4j-agent-component.adoc[LangChain4j Agent] component attaches the
+guardrail routes of its tags to the agent. It serves agents defined in YAML or XML, and may be replaced later.
+
+[source,java]
+----
+from("direct:support")
+    .to("langchain4j-agent:support?agentConfiguration=#supportAgentConfig&guardrailTags=support");
+----
+
+Once the context has started all routes, the agent checks the prompt with the tags that have an `input` route, and
+the answer with the tags that have an `output` route. A tag with no route at all fails the startup.
+
 === Pitfalls
 
 The component cannot detect these, and the text passes:
@@ -158,4 +172,6 @@ The component cannot detect these, and the text passes:
 * an HTTP call with `throwExceptionOnFailure=false`: an error response is a normal message;
 * a `success` set unconditionally, or before a step whose failure a `doCatch` catches: set the outcome last;
 * a fallback, `doCatch` or `continued(true)` that returns a valid-looking default with an explicit outcome;
-* a masking route ordered before a blocking route hides the text from the blocker: give the blocker the lower `order`.
+* a masking route ordered before a blocking route hides the text from the blocker: give the blocker the lower `order`;
+* a route of a type that an agent did not attach for the tag when it fixed its guardrails: the agent does not run it
+  until the agent route is restarted (logged as a `WARN`).
