@@ -93,8 +93,8 @@ public class AiGuardrailEndpoint extends DefaultEndpoint {
     public Producer createProducer() {
         throw new UnsupportedOperationException(
                 "ai-guardrail does not support producer mode. "
-                                                + "Use the guardrail adapters of an AI framework (CamelRouteInputGuardrail, "
-                                                + "CamelRouteOutputGuardrail of camel-langchain4j-core) to invoke guardrails.");
+                                                + "Use a framework-specific component (langchain4j-agent) "
+                                                + "with a matching guardrailTags parameter to invoke guardrails.");
     }
 
     @Override

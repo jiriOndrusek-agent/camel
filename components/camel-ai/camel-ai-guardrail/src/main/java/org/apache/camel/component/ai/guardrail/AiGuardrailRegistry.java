@@ -24,9 +24,12 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.camel.CamelContext;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * The guardrail routes of a {@link CamelContext}, by tag. Registered as a context plugin.
@@ -35,6 +38,8 @@ import org.apache.camel.CamelContext;
  */
 public final class AiGuardrailRegistry {
 
+    private static final Logger LOG = LoggerFactory.getLogger(AiGuardrailRegistry.class);
+
     private static final ReentrantLock FACTORY_LOCK = new ReentrantLock();
 
     private static final Comparator<AiGuardrailSpec> ORDER
@@ -42,6 +47,11 @@ public final class AiGuardrailRegistry {
 
     private final ReentrantLock lock = new ReentrantLock();
     private final Map<String, Set<AiGuardrailSpec>> guardrails = new HashMap<>();
+    // the types each caller attached per tag when it fixed its guardrails, by caller (weak: a caller that is gone drops)
+    private final Map<Object, Attached> attached = new WeakHashMap<>();
+
+    private record Attached(String caller, Map<String, Set<AiGuardrailType>> typesByTag) {
+    }
 
     AiGuardrailRegistry() {
     }
@@ -82,6 +92,46 @@ public final class AiGuardrailRegistry {
                 set.remove(replaced);
             }
             set.add(spec);
+            for (Attached a : attached.values()) {
+                Set<AiGuardrailType> types = a.typesByTag().get(tag);
+                if (types != null && !types.contains(spec.getType())) {
+                    String route = spec.getConsumer().getRouteId() != null ? spec.getConsumer().getRouteId() : spec.getName();
+                    LOG.warn("ai-guardrail: route '{}' registered for tag '{}' type {} after agent '{}' fixed its guardrails;"
+                             + " the agent does not run it until its route is restarted",
+                            route, tag, spec.getType(), a.caller());
+                }
+            }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Records the types a caller attached per tag when it fixed its guardrails. A route of a tag registered later with
+     * a type the caller did not attach is then logged as a WARN, as the caller does not run it.
+     *
+     * @param owner      the caller, held weakly
+     * @param caller     the caller name for the log, for example the agent id
+     * @param typesByTag the attached types by tag
+     */
+    public void recordAttached(Object owner, String caller, Map<String, Set<AiGuardrailType>> typesByTag) {
+        Map<String, Set<AiGuardrailType>> copy = new HashMap<>();
+        typesByTag.forEach((tag, types) -> copy.put(tag, Set.copyOf(types)));
+        lock.lock();
+        try {
+            attached.put(owner, new Attached(caller, copy));
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Forgets what the caller attached, when it stops.
+     */
+    public void releaseAttached(Object owner) {
+        lock.lock();
+        try {
+            attached.remove(owner);
         } finally {
             lock.unlock();
         }
@@ -140,6 +190,20 @@ public final class AiGuardrailRegistry {
                     throw new IllegalStateException("No " + type + " guardrail route for tag '" + tag + "'");
                 }
             }
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Returns the number of guardrail routes of the given type registered under the tag, stopped or suspended ones
+     * included.
+     */
+    public int count(String tag, AiGuardrailType type) {
+        lock.lock();
+        try {
+            Set<AiGuardrailSpec> set = guardrails.get(tag);
+            return set == null ? 0 : (int) set.stream().filter(spec -> spec.getType() == type).count();
         } finally {
             lock.unlock();
         }
