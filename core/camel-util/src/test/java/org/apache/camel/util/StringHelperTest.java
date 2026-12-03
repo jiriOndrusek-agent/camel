@@ -751,4 +751,14 @@ public class StringHelperTest {
         assertEquals("Hello Big World", StringHelper.normalizeWhitespace(" Hello   Big   World "));
     }
 
+    @Test
+    public void testSplitCommaSeparatedDistinct() {
+        assertThat(splitCommaSeparatedDistinct(null)).isEmpty();
+        assertThat(splitCommaSeparatedDistinct("")).isEmpty();
+        assertThat(splitCommaSeparatedDistinct(" , ,")).isEmpty();
+        assertThat(splitCommaSeparatedDistinct("a")).containsExactly("a");
+        assertThat(splitCommaSeparatedDistinct(" b , a ,,c, ")).containsExactly("b", "a", "c");
+        assertThat(splitCommaSeparatedDistinct("b,a, b ,a,c")).containsExactly("b", "a", "c");
+    }
+
 }
