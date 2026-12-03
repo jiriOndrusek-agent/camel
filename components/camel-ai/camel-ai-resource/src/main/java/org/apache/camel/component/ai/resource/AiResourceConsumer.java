@@ -16,12 +16,11 @@
  */
 package org.apache.camel.component.ai.resource;
 
-import java.util.Arrays;
-
 import org.apache.camel.Processor;
 import org.apache.camel.Suspendable;
 import org.apache.camel.support.CamelContextHelper;
 import org.apache.camel.support.DefaultConsumer;
+import org.apache.camel.util.StringHelper;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -127,7 +126,7 @@ public class AiResourceConsumer extends DefaultConsumer implements Suspendable {
         }
 
         String tags = configuration.getTags();
-        String[] parsedTags = splitTags(tags);
+        String[] parsedTags = StringHelper.splitCommaSeparatedDistinct(tags).toArray(String[]::new);
         if (parsedTags.length > 0) {
             registeredTags = parsedTags;
             registeredInDefaultPool = false;
@@ -217,14 +216,5 @@ public class AiResourceConsumer extends DefaultConsumer implements Suspendable {
             LOG.debug("Removing resource '{}' from default pool", registeredSpec.getUri());
             registry.removeDefault(registeredSpec);
         }
-    }
-
-    private static String[] splitTags(String tags) {
-        if (tags == null || tags.isBlank()) {
-            return new String[0];
-        }
-        return Arrays.stream(tags.trim().split("\\s*,\\s*"))
-                .filter(tag -> !tag.isEmpty())
-                .toArray(String[]::new);
     }
 }
