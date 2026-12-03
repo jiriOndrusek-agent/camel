@@ -310,6 +310,145 @@ public interface CxfEndpointBuilderFactory {
             return this;
         }
         /**
+         * To use a custom javax.security.auth.callback.CallbackHandler for the
+         * WS-Security UsernameToken. CXF calls it with an
+         * org.apache.wss4j.common.ext.WSPasswordCallback that names the user,
+         * and the handler sets the password of that user. The producer uses it
+         * instead of wsSecurityPassword. The consumer uses it to look up the
+         * password of any user, for example from a vault, instead of
+         * wsSecurityUsername, wsSecurityPassword and wsSecurityCredentials.
+         * 
+         * The option is a:
+         * <code>javax.security.auth.callback.CallbackHandler</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCallbackHandler the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointConsumerBuilder wsSecurityCallbackHandler(javax.security.auth.callback.CallbackHandler wsSecurityCallbackHandler) {
+            doSetProperty("wsSecurityCallbackHandler", wsSecurityCallbackHandler);
+            return this;
+        }
+        /**
+         * To use a custom javax.security.auth.callback.CallbackHandler for the
+         * WS-Security UsernameToken. CXF calls it with an
+         * org.apache.wss4j.common.ext.WSPasswordCallback that names the user,
+         * and the handler sets the password of that user. The producer uses it
+         * instead of wsSecurityPassword. The consumer uses it to look up the
+         * password of any user, for example from a vault, instead of
+         * wsSecurityUsername, wsSecurityPassword and wsSecurityCredentials.
+         * 
+         * The option will be converted to a
+         * <code>javax.security.auth.callback.CallbackHandler</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCallbackHandler the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointConsumerBuilder wsSecurityCallbackHandler(String wsSecurityCallbackHandler) {
+            doSetProperty("wsSecurityCallbackHandler", wsSecurityCallbackHandler);
+            return this;
+        }
+        /**
+         * A map of user name to password with the users that the consumer
+         * accepts in a WS-Security UsernameToken, as a reference to a
+         * java.util.Map bean, for example #bean:users. Used instead of
+         * wsSecurityUsername and wsSecurityPassword to accept more than one
+         * user without Java code. Not used when wsSecurityCallbackHandler is
+         * set. The producer does not use it.
+         * 
+         * The option is a: <code>java.util.Map&lt;java.lang.String,
+         * java.lang.String&gt;</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCredentials the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointConsumerBuilder wsSecurityCredentials(Map<java.lang.String, java.lang.String> wsSecurityCredentials) {
+            doSetProperty("wsSecurityCredentials", wsSecurityCredentials);
+            return this;
+        }
+        /**
+         * A map of user name to password with the users that the consumer
+         * accepts in a WS-Security UsernameToken, as a reference to a
+         * java.util.Map bean, for example #bean:users. Used instead of
+         * wsSecurityUsername and wsSecurityPassword to accept more than one
+         * user without Java code. Not used when wsSecurityCallbackHandler is
+         * set. The producer does not use it.
+         * 
+         * The option will be converted to a
+         * <code>java.util.Map&lt;java.lang.String, java.lang.String&gt;</code>
+         * type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCredentials the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointConsumerBuilder wsSecurityCredentials(String wsSecurityCredentials) {
+            doSetProperty("wsSecurityCredentials", wsSecurityCredentials);
+            return this;
+        }
+        /**
+         * The password of a WS-Security UsernameToken. The producer sends it in
+         * the UsernameToken, and the consumer requires it for the user of the
+         * wsSecurityUsername option.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityPassword the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointConsumerBuilder wsSecurityPassword(String wsSecurityPassword) {
+            doSetProperty("wsSecurityPassword", wsSecurityPassword);
+            return this;
+        }
+        /**
+         * The type of the password in a WS-Security UsernameToken: Text for
+         * PasswordText, or Digest for PasswordDigest. The producer sends this
+         * type, and the consumer requires it. Not used when the WSDL of the
+         * service has a WS-SecurityPolicy, which then decides the type. Digest
+         * is no replacement for HTTPS: it uses SHA-1, and the consumer needs
+         * the plain password.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Default: Text
+         * Group: security
+         * 
+         * @param wsSecurityPasswordType the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointConsumerBuilder wsSecurityPasswordType(String wsSecurityPasswordType) {
+            doSetProperty("wsSecurityPasswordType", wsSecurityPasswordType);
+            return this;
+        }
+        /**
+         * The user name of a WS-Security UsernameToken. The producer sends a
+         * UsernameToken with this user name in the SOAP header of its requests.
+         * The consumer accepts only this user, with the password of the
+         * wsSecurityPassword option, unless wsSecurityCallbackHandler or
+         * wsSecurityCredentials is set. Needs the
+         * org.apache.cxf:cxf-rt-ws-security dependency. Send a UsernameToken
+         * with a plain text password over HTTPS only.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityUsername the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointConsumerBuilder wsSecurityUsername(String wsSecurityUsername) {
+            doSetProperty("wsSecurityUsername", wsSecurityUsername);
+            return this;
+        }
+        /**
          * The id of the CXF binding, which is a namespace URI, for example
          * http://cxf.apache.org/bindings/xformat for the XML binding without a
          * SOAP envelope. If not set, CXF uses the binding of the wsdl:port. The
@@ -1011,6 +1150,46 @@ public interface CxfEndpointBuilderFactory {
             doSetProperty("skipPayloadMessagePartCheck", skipPayloadMessagePartCheck);
             return this;
         }
+        /**
+         * Whether to always process the exchange synchronously. If true, the
+         * producer invokes the CXF Client without a callback and waits until
+         * the invocation returns, and the consumer runs the route without a CXF
+         * continuation. The component sets it to the value of its own
+         * synchronous option when it creates the endpoint, including a bean:
+         * endpoint, unless the endpoint URI sets it.
+         * 
+         * The option is a: <code>boolean</code> type.
+         * 
+         * Default: false
+         * Group: advanced
+         * 
+         * @param synchronous the value to set
+         * @return the dsl builder
+         */
+        default AdvancedCxfEndpointConsumerBuilder synchronous(boolean synchronous) {
+            doSetProperty("synchronous", synchronous);
+            return this;
+        }
+        /**
+         * Whether to always process the exchange synchronously. If true, the
+         * producer invokes the CXF Client without a callback and waits until
+         * the invocation returns, and the consumer runs the route without a CXF
+         * continuation. The component sets it to the value of its own
+         * synchronous option when it creates the endpoint, including a bean:
+         * endpoint, unless the endpoint URI sets it.
+         * 
+         * The option will be converted to a <code>boolean</code> type.
+         * 
+         * Default: false
+         * Group: advanced
+         * 
+         * @param synchronous the value to set
+         * @return the dsl builder
+         */
+        default AdvancedCxfEndpointConsumerBuilder synchronous(String synchronous) {
+            doSetProperty("synchronous", synchronous);
+            return this;
+        }
     }
 
     /**
@@ -1444,6 +1623,145 @@ public interface CxfEndpointBuilderFactory {
             return this;
         }
         /**
+         * To use a custom javax.security.auth.callback.CallbackHandler for the
+         * WS-Security UsernameToken. CXF calls it with an
+         * org.apache.wss4j.common.ext.WSPasswordCallback that names the user,
+         * and the handler sets the password of that user. The producer uses it
+         * instead of wsSecurityPassword. The consumer uses it to look up the
+         * password of any user, for example from a vault, instead of
+         * wsSecurityUsername, wsSecurityPassword and wsSecurityCredentials.
+         * 
+         * The option is a:
+         * <code>javax.security.auth.callback.CallbackHandler</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCallbackHandler the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointProducerBuilder wsSecurityCallbackHandler(javax.security.auth.callback.CallbackHandler wsSecurityCallbackHandler) {
+            doSetProperty("wsSecurityCallbackHandler", wsSecurityCallbackHandler);
+            return this;
+        }
+        /**
+         * To use a custom javax.security.auth.callback.CallbackHandler for the
+         * WS-Security UsernameToken. CXF calls it with an
+         * org.apache.wss4j.common.ext.WSPasswordCallback that names the user,
+         * and the handler sets the password of that user. The producer uses it
+         * instead of wsSecurityPassword. The consumer uses it to look up the
+         * password of any user, for example from a vault, instead of
+         * wsSecurityUsername, wsSecurityPassword and wsSecurityCredentials.
+         * 
+         * The option will be converted to a
+         * <code>javax.security.auth.callback.CallbackHandler</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCallbackHandler the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointProducerBuilder wsSecurityCallbackHandler(String wsSecurityCallbackHandler) {
+            doSetProperty("wsSecurityCallbackHandler", wsSecurityCallbackHandler);
+            return this;
+        }
+        /**
+         * A map of user name to password with the users that the consumer
+         * accepts in a WS-Security UsernameToken, as a reference to a
+         * java.util.Map bean, for example #bean:users. Used instead of
+         * wsSecurityUsername and wsSecurityPassword to accept more than one
+         * user without Java code. Not used when wsSecurityCallbackHandler is
+         * set. The producer does not use it.
+         * 
+         * The option is a: <code>java.util.Map&lt;java.lang.String,
+         * java.lang.String&gt;</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCredentials the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointProducerBuilder wsSecurityCredentials(Map<java.lang.String, java.lang.String> wsSecurityCredentials) {
+            doSetProperty("wsSecurityCredentials", wsSecurityCredentials);
+            return this;
+        }
+        /**
+         * A map of user name to password with the users that the consumer
+         * accepts in a WS-Security UsernameToken, as a reference to a
+         * java.util.Map bean, for example #bean:users. Used instead of
+         * wsSecurityUsername and wsSecurityPassword to accept more than one
+         * user without Java code. Not used when wsSecurityCallbackHandler is
+         * set. The producer does not use it.
+         * 
+         * The option will be converted to a
+         * <code>java.util.Map&lt;java.lang.String, java.lang.String&gt;</code>
+         * type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCredentials the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointProducerBuilder wsSecurityCredentials(String wsSecurityCredentials) {
+            doSetProperty("wsSecurityCredentials", wsSecurityCredentials);
+            return this;
+        }
+        /**
+         * The password of a WS-Security UsernameToken. The producer sends it in
+         * the UsernameToken, and the consumer requires it for the user of the
+         * wsSecurityUsername option.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityPassword the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointProducerBuilder wsSecurityPassword(String wsSecurityPassword) {
+            doSetProperty("wsSecurityPassword", wsSecurityPassword);
+            return this;
+        }
+        /**
+         * The type of the password in a WS-Security UsernameToken: Text for
+         * PasswordText, or Digest for PasswordDigest. The producer sends this
+         * type, and the consumer requires it. Not used when the WSDL of the
+         * service has a WS-SecurityPolicy, which then decides the type. Digest
+         * is no replacement for HTTPS: it uses SHA-1, and the consumer needs
+         * the plain password.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Default: Text
+         * Group: security
+         * 
+         * @param wsSecurityPasswordType the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointProducerBuilder wsSecurityPasswordType(String wsSecurityPasswordType) {
+            doSetProperty("wsSecurityPasswordType", wsSecurityPasswordType);
+            return this;
+        }
+        /**
+         * The user name of a WS-Security UsernameToken. The producer sends a
+         * UsernameToken with this user name in the SOAP header of its requests.
+         * The consumer accepts only this user, with the password of the
+         * wsSecurityPassword option, unless wsSecurityCallbackHandler or
+         * wsSecurityCredentials is set. Needs the
+         * org.apache.cxf:cxf-rt-ws-security dependency. Send a UsernameToken
+         * with a plain text password over HTTPS only.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityUsername the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointProducerBuilder wsSecurityUsername(String wsSecurityUsername) {
+            doSetProperty("wsSecurityUsername", wsSecurityUsername);
+            return this;
+        }
+        /**
          * The id of the CXF binding, which is a namespace URI, for example
          * http://cxf.apache.org/bindings/xformat for the XML binding without a
          * SOAP envelope. If not set, CXF uses the binding of the wsdl:port. The
@@ -1619,46 +1937,6 @@ public interface CxfEndpointBuilderFactory {
          */
         default AdvancedCxfEndpointProducerBuilder lazyStartProducer(String lazyStartProducer) {
             doSetProperty("lazyStartProducer", lazyStartProducer);
-            return this;
-        }
-        /**
-         * Whether to always process the exchange synchronously. If true, the
-         * producer invokes the CXF Client without a callback and waits until
-         * the invocation returns, and the consumer runs the route without a CXF
-         * continuation. The component sets it to the value of its own
-         * synchronous option when it creates the endpoint, including a bean:
-         * endpoint, unless the endpoint URI sets it.
-         * 
-         * The option is a: <code>boolean</code> type.
-         * 
-         * Default: false
-         * Group: producer (advanced)
-         * 
-         * @param synchronous the value to set
-         * @return the dsl builder
-         */
-        default AdvancedCxfEndpointProducerBuilder synchronous(boolean synchronous) {
-            doSetProperty("synchronous", synchronous);
-            return this;
-        }
-        /**
-         * Whether to always process the exchange synchronously. If true, the
-         * producer invokes the CXF Client without a callback and waits until
-         * the invocation returns, and the consumer runs the route without a CXF
-         * continuation. The component sets it to the value of its own
-         * synchronous option when it creates the endpoint, including a bean:
-         * endpoint, unless the endpoint URI sets it.
-         * 
-         * The option will be converted to a <code>boolean</code> type.
-         * 
-         * Default: false
-         * Group: producer (advanced)
-         * 
-         * @param synchronous the value to set
-         * @return the dsl builder
-         */
-        default AdvancedCxfEndpointProducerBuilder synchronous(String synchronous) {
-            doSetProperty("synchronous", synchronous);
             return this;
         }
         /**
@@ -2113,6 +2391,46 @@ public interface CxfEndpointBuilderFactory {
             doSetProperty("skipPayloadMessagePartCheck", skipPayloadMessagePartCheck);
             return this;
         }
+        /**
+         * Whether to always process the exchange synchronously. If true, the
+         * producer invokes the CXF Client without a callback and waits until
+         * the invocation returns, and the consumer runs the route without a CXF
+         * continuation. The component sets it to the value of its own
+         * synchronous option when it creates the endpoint, including a bean:
+         * endpoint, unless the endpoint URI sets it.
+         * 
+         * The option is a: <code>boolean</code> type.
+         * 
+         * Default: false
+         * Group: advanced
+         * 
+         * @param synchronous the value to set
+         * @return the dsl builder
+         */
+        default AdvancedCxfEndpointProducerBuilder synchronous(boolean synchronous) {
+            doSetProperty("synchronous", synchronous);
+            return this;
+        }
+        /**
+         * Whether to always process the exchange synchronously. If true, the
+         * producer invokes the CXF Client without a callback and waits until
+         * the invocation returns, and the consumer runs the route without a CXF
+         * continuation. The component sets it to the value of its own
+         * synchronous option when it creates the endpoint, including a bean:
+         * endpoint, unless the endpoint URI sets it.
+         * 
+         * The option will be converted to a <code>boolean</code> type.
+         * 
+         * Default: false
+         * Group: advanced
+         * 
+         * @param synchronous the value to set
+         * @return the dsl builder
+         */
+        default AdvancedCxfEndpointProducerBuilder synchronous(String synchronous) {
+            doSetProperty("synchronous", synchronous);
+            return this;
+        }
     }
 
     /**
@@ -2351,6 +2669,145 @@ public interface CxfEndpointBuilderFactory {
          */
         default CxfEndpointBuilder username(String username) {
             doSetProperty("username", username);
+            return this;
+        }
+        /**
+         * To use a custom javax.security.auth.callback.CallbackHandler for the
+         * WS-Security UsernameToken. CXF calls it with an
+         * org.apache.wss4j.common.ext.WSPasswordCallback that names the user,
+         * and the handler sets the password of that user. The producer uses it
+         * instead of wsSecurityPassword. The consumer uses it to look up the
+         * password of any user, for example from a vault, instead of
+         * wsSecurityUsername, wsSecurityPassword and wsSecurityCredentials.
+         * 
+         * The option is a:
+         * <code>javax.security.auth.callback.CallbackHandler</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCallbackHandler the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointBuilder wsSecurityCallbackHandler(javax.security.auth.callback.CallbackHandler wsSecurityCallbackHandler) {
+            doSetProperty("wsSecurityCallbackHandler", wsSecurityCallbackHandler);
+            return this;
+        }
+        /**
+         * To use a custom javax.security.auth.callback.CallbackHandler for the
+         * WS-Security UsernameToken. CXF calls it with an
+         * org.apache.wss4j.common.ext.WSPasswordCallback that names the user,
+         * and the handler sets the password of that user. The producer uses it
+         * instead of wsSecurityPassword. The consumer uses it to look up the
+         * password of any user, for example from a vault, instead of
+         * wsSecurityUsername, wsSecurityPassword and wsSecurityCredentials.
+         * 
+         * The option will be converted to a
+         * <code>javax.security.auth.callback.CallbackHandler</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCallbackHandler the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointBuilder wsSecurityCallbackHandler(String wsSecurityCallbackHandler) {
+            doSetProperty("wsSecurityCallbackHandler", wsSecurityCallbackHandler);
+            return this;
+        }
+        /**
+         * A map of user name to password with the users that the consumer
+         * accepts in a WS-Security UsernameToken, as a reference to a
+         * java.util.Map bean, for example #bean:users. Used instead of
+         * wsSecurityUsername and wsSecurityPassword to accept more than one
+         * user without Java code. Not used when wsSecurityCallbackHandler is
+         * set. The producer does not use it.
+         * 
+         * The option is a: <code>java.util.Map&lt;java.lang.String,
+         * java.lang.String&gt;</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCredentials the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointBuilder wsSecurityCredentials(Map<java.lang.String, java.lang.String> wsSecurityCredentials) {
+            doSetProperty("wsSecurityCredentials", wsSecurityCredentials);
+            return this;
+        }
+        /**
+         * A map of user name to password with the users that the consumer
+         * accepts in a WS-Security UsernameToken, as a reference to a
+         * java.util.Map bean, for example #bean:users. Used instead of
+         * wsSecurityUsername and wsSecurityPassword to accept more than one
+         * user without Java code. Not used when wsSecurityCallbackHandler is
+         * set. The producer does not use it.
+         * 
+         * The option will be converted to a
+         * <code>java.util.Map&lt;java.lang.String, java.lang.String&gt;</code>
+         * type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityCredentials the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointBuilder wsSecurityCredentials(String wsSecurityCredentials) {
+            doSetProperty("wsSecurityCredentials", wsSecurityCredentials);
+            return this;
+        }
+        /**
+         * The password of a WS-Security UsernameToken. The producer sends it in
+         * the UsernameToken, and the consumer requires it for the user of the
+         * wsSecurityUsername option.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityPassword the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointBuilder wsSecurityPassword(String wsSecurityPassword) {
+            doSetProperty("wsSecurityPassword", wsSecurityPassword);
+            return this;
+        }
+        /**
+         * The type of the password in a WS-Security UsernameToken: Text for
+         * PasswordText, or Digest for PasswordDigest. The producer sends this
+         * type, and the consumer requires it. Not used when the WSDL of the
+         * service has a WS-SecurityPolicy, which then decides the type. Digest
+         * is no replacement for HTTPS: it uses SHA-1, and the consumer needs
+         * the plain password.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Default: Text
+         * Group: security
+         * 
+         * @param wsSecurityPasswordType the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointBuilder wsSecurityPasswordType(String wsSecurityPasswordType) {
+            doSetProperty("wsSecurityPasswordType", wsSecurityPasswordType);
+            return this;
+        }
+        /**
+         * The user name of a WS-Security UsernameToken. The producer sends a
+         * UsernameToken with this user name in the SOAP header of its requests.
+         * The consumer accepts only this user, with the password of the
+         * wsSecurityPassword option, unless wsSecurityCallbackHandler or
+         * wsSecurityCredentials is set. Needs the
+         * org.apache.cxf:cxf-rt-ws-security dependency. Send a UsernameToken
+         * with a plain text password over HTTPS only.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: security
+         * 
+         * @param wsSecurityUsername the value to set
+         * @return the dsl builder
+         */
+        default CxfEndpointBuilder wsSecurityUsername(String wsSecurityUsername) {
+            doSetProperty("wsSecurityUsername", wsSecurityUsername);
             return this;
         }
         /**
@@ -2940,6 +3397,46 @@ public interface CxfEndpointBuilderFactory {
             doSetProperty("skipPayloadMessagePartCheck", skipPayloadMessagePartCheck);
             return this;
         }
+        /**
+         * Whether to always process the exchange synchronously. If true, the
+         * producer invokes the CXF Client without a callback and waits until
+         * the invocation returns, and the consumer runs the route without a CXF
+         * continuation. The component sets it to the value of its own
+         * synchronous option when it creates the endpoint, including a bean:
+         * endpoint, unless the endpoint URI sets it.
+         * 
+         * The option is a: <code>boolean</code> type.
+         * 
+         * Default: false
+         * Group: advanced
+         * 
+         * @param synchronous the value to set
+         * @return the dsl builder
+         */
+        default AdvancedCxfEndpointBuilder synchronous(boolean synchronous) {
+            doSetProperty("synchronous", synchronous);
+            return this;
+        }
+        /**
+         * Whether to always process the exchange synchronously. If true, the
+         * producer invokes the CXF Client without a callback and waits until
+         * the invocation returns, and the consumer runs the route without a CXF
+         * continuation. The component sets it to the value of its own
+         * synchronous option when it creates the endpoint, including a bean:
+         * endpoint, unless the endpoint URI sets it.
+         * 
+         * The option will be converted to a <code>boolean</code> type.
+         * 
+         * Default: false
+         * Group: advanced
+         * 
+         * @param synchronous the value to set
+         * @return the dsl builder
+         */
+        default AdvancedCxfEndpointBuilder synchronous(String synchronous) {
+            doSetProperty("synchronous", synchronous);
+            return this;
+        }
     }
 
     public interface CxfBuilders {
@@ -2979,8 +3476,10 @@ public interface CxfEndpointBuilderFactory {
          * Path parameter: address
          * The service address, for example http://localhost:9000/orders. The
          * consumer receives requests at this address, and the producer sends
-         * requests to it. The CamelDestinationOverrideUrl header replaces this
-         * address for a request that the producer sends over HTTP.
+         * requests to it. A producer with no address sends requests to the
+         * address that the WSDL (see wsdlURL) gives for the port. The
+         * CamelDestinationOverrideUrl header replaces this address for a
+         * request that the producer sends over HTTP.
          * 
          * @param path beanId:address
          * @return the dsl builder
@@ -3010,8 +3509,10 @@ public interface CxfEndpointBuilderFactory {
          * Path parameter: address
          * The service address, for example http://localhost:9000/orders. The
          * consumer receives requests at this address, and the producer sends
-         * requests to it. The CamelDestinationOverrideUrl header replaces this
-         * address for a request that the producer sends over HTTP.
+         * requests to it. A producer with no address sends requests to the
+         * address that the WSDL (see wsdlURL) gives for the port. The
+         * CamelDestinationOverrideUrl header replaces this address for a
+         * request that the producer sends over HTTP.
          * 
          * @param componentName to use a custom component name for the endpoint
          * instead of the default name
@@ -3125,6 +3626,174 @@ public interface CxfEndpointBuilderFactory {
          */
         public String requestContext() {
             return "RequestContext";
+        }
+        /**
+         * The URI of the request, for example /services/customers: the path
+         * without the scheme, host and query. The consumer sets it when the CXF
+         * transport gives the request URI, as the HTTP transport does.
+         * 
+         * The option is a: {@code String} type.
+         * 
+         * Group: consumer
+         * 
+         * @return the name of the header {@code HttpUri}.
+         */
+        public String httpUri() {
+            return "CamelHttpUri";
+        }
+        /**
+         * The character encoding of the request body, which CXF takes from the
+         * charset of the Content-Type. The consumer sets it when the CXF
+         * message has an encoding.
+         * 
+         * The option is a: {@code String} type.
+         * 
+         * Group: consumer
+         * 
+         * @return the name of the header {@code HttpCharacterEncoding}.
+         */
+        public String httpCharacterEncoding() {
+            return "CamelHttpCharacterEncoding";
+        }
+        /**
+         * The CXF message, as an org.apache.cxf.message.Message: the request
+         * message on the consumer, and the response message on the producer. It
+         * gives access to the CXF properties of the message, for example the
+         * HTTP.REQUEST servlet request on the consumer.
+         * 
+         * The option is a: {@code org.apache.cxf.message.Message} type.
+         * 
+         * Group: common
+         * 
+         * @return the name of the header {@code CxfMessage}.
+         */
+        public String cxfMessage() {
+            return "CamelCxfMessage";
+        }
+        /**
+         * The SOAPAction of the message, without the surrounding quotes. The
+         * consumer sets it from the SOAPAction of the request. The producer
+         * sends it, quoted, as the SOAPAction HTTP header of its request, and
+         * when neither the CamelCxfOperationName nor the
+         * CamelCxfOperationNamespace header is set, it also passes it to CXF in
+         * the request context. The name is not case-sensitive.
+         * 
+         * The option is a: {@code String} type.
+         * 
+         * Group: common
+         * 
+         * @return the name of the header {@code SOAPAction}.
+         */
+        public String sOAPAction() {
+            return "SOAPAction";
+        }
+        /**
+         * The SOAP headers of the message, as a List of
+         * org.apache.cxf.headers.Header (such as
+         * org.apache.cxf.binding.soap.SoapHeader). The consumer sets it to the
+         * SOAP headers of the request, and the producer to the SOAP headers of
+         * the response. The producer sends the SOAP headers of this List with
+         * its request, and the consumer with the reply. The header filter
+         * strategy (by default CxfHeaderFilterStrategy) selects which SOAP
+         * headers are kept.
+         * 
+         * The option is a: {@code List<org.apache.cxf.headers.Header>} type.
+         * 
+         * Group: common
+         * 
+         * @return the name of the header {@code
+         * org.apache.cxf.headers.Header.list}.
+         */
+        public String orgApacheCxfHeadersHeaderList() {
+            return "org.apache.cxf.headers.Header.list";
+        }
+        /**
+         * The HTTP headers to send, as a Map from the header name to a List of
+         * values. The producer adds them to the HTTP headers of its request,
+         * and the consumer to the HTTP headers of the reply. The other message
+         * headers that the header filter strategy keeps are sent as HTTP
+         * headers as well, and replace an entry of this Map with the same name.
+         * 
+         * The option is a: {@code Map<String, List<String>>} type.
+         * 
+         * Group: common
+         * 
+         * @return the name of the header {@code
+         * org.apache.cxf.message.Message.PROTOCOL_HEADERS}.
+         */
+        public String orgApacheCxfMessageMessageProtocolHeaders() {
+            return "org.apache.cxf.message.Message.PROTOCOL_HEADERS";
+        }
+        /**
+         * The HTTP method of the request, for example POST. The consumer sets
+         * it when the CXF transport gives the method, as the HTTP transport
+         * does.
+         * 
+         * The option is a: {@code String} type.
+         * 
+         * Group: consumer
+         * 
+         * @return the name of the header {@code HttpMethod}.
+         */
+        public String httpMethod() {
+            return "CamelHttpMethod";
+        }
+        /**
+         * The path of the request below the service address. The consumer sets
+         * it when the CXF transport gives the path, as the HTTP transport does.
+         * 
+         * The option is a: {@code String} type.
+         * 
+         * Group: consumer
+         * 
+         * @return the name of the header {@code HttpPath}.
+         */
+        public String httpPath() {
+            return "CamelHttpPath";
+        }
+        /**
+         * The query string of the request, without the question mark, for
+         * example wsdl. The consumer sets it when the request has a query
+         * string.
+         * 
+         * The option is a: {@code String} type.
+         * 
+         * Group: consumer
+         * 
+         * @return the name of the header {@code HttpQuery}.
+         */
+        public String httpQuery() {
+            return "CamelHttpQuery";
+        }
+        /**
+         * The Content-Type of the message, with its charset. The consumer sets
+         * it to the Content-Type of the request, and the producer to the
+         * Content-Type of the response. With dataFormat RAW, the producer sends
+         * it as the Content-Type of its request, and the consumer as the
+         * Content-Type of the reply.
+         * 
+         * The option is a: {@code String} type.
+         * 
+         * Group: common
+         * 
+         * @return the name of the header {@code Content-Type}.
+         */
+        public String contentType() {
+            return "Content-Type";
+        }
+        /**
+         * The HTTP status code of the response. The producer sets it to the
+         * status code of the response. On the consumer, the route sets it to
+         * choose the status code of the reply.
+         * 
+         * The option is a: {@code Integer} type.
+         * 
+         * Group: common
+         * 
+         * @return the name of the header {@code HttpResponseCode}.
+         */
+        public String httpResponseCode() {
+            return "CamelHttpResponseCode";
         }
     }
     static CxfEndpointBuilder endpointBuilder(String componentName, String path) {

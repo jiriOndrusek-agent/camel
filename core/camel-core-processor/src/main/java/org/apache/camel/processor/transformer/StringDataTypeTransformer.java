@@ -32,14 +32,16 @@ import org.apache.camel.spi.Transformer;
  * Generic String data type converts Exchange payload to String representation using the Camel message body converter
  * mechanism. By default, uses UTF-8 charset as encoding.
  */
-@DataTypeTransformer(name = "text-plain")
+@DataTypeTransformer(name = "text-plain",
+                     description = "Converts the body to a String, reading bytes and streams as UTF-8, and sets the"
+                                   + " Content-Type header to text/plain")
 @BodyTypes(transformerIn = @BodyType(value = {
         Carrier.TEXT, Carrier.BYTES, Carrier.STREAM, Carrier.FILE, Carrier.VALUE,
         Carrier.NULL },
                                      description = "Text, bytes, a stream, a file or a value such as a number, and a"
                                                    + " null body stays null; a Map, a List or an object would become"
                                                    + " its toString()"),
-           transformerOut = @BodyType(value = { Carrier.TEXT, Carrier.NULL }, javaType = "java.lang.String",
+           transformerOut = @BodyType(value = { Carrier.TEXT, Carrier.NULL }, javaType = "java.lang.String", format = "text",
                                       description = "A String, or null for a null body"))
 public class StringDataTypeTransformer extends Transformer {
 

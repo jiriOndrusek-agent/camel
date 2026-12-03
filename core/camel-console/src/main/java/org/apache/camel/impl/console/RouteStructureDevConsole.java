@@ -47,27 +47,29 @@ import org.apache.camel.util.json.Jsoner;
 import static org.apache.camel.impl.console.ConsoleHelper.extractSourceLocationLineNumber;
 import static org.apache.camel.impl.console.ConsoleHelper.extractSourceLocationNoLineNumber;
 
-@DevConsole(name = "route-structure", description = "Dump route structure")
+@DevConsole(name = "route-structure",
+            description = "Shows the steps of each route as a tree, one line per step with its source line number, and the body types each step has been reached with")
 public class RouteStructureDevConsole extends AbstractDevConsole {
 
     public record CodeEntry(
             @Metadata(description = "The source line number, or a sequential counter when not known") int line,
-            @Metadata(description = "The processor type") String type,
-            @Metadata(description = "The processor ID") String id,
-            @Metadata(description = "The nesting level") int level,
-            @Metadata(description = "The description (only present when known)") String description,
-            @Metadata(description = "The code representation of this processor") String code,
+            @Metadata(description = "The kind of line: route, from, or the name of the EIP, such as to, filter or choice") String type,
+            @Metadata(description = "The ID of the step, or the route ID for the route and from lines") String id,
+            @Metadata(description = "The nesting level: 0 for the route, 1 for from, 2 for the steps of the route, and deeper for nested steps") int level,
+            @Metadata(description = "The description of the step, or of the route for the route and from lines (only present when configured)") String description,
+            @Metadata(description = "The step as readable pseudocode, such as to[kafka:orders] (shorter in brief mode)") String code,
             @Metadata(description = "The endpoint URI (only present when this processor references an endpoint)") String uri,
             @Metadata(description = "Whether the endpoint is remote (only present when true)") Boolean remote,
             @Metadata(description = "The body types this processor has been reached with, across the exchanges, in the order first seen: more than one means the type varied (only present when the message history recorded any, such as in the dev profile)") List<String> bodyTypes,
             @Metadata(description = "The kinds of the bodies this processor has been reached with: null, payload (text, bytes, a stream or a file), data (a Map or an object) or collection (a List, a Set, an array, or an iterator). More than one means the step needs attention: a step that writes or sends fails for the data, a step that reads fields fails for the payload (only present when the message history recorded any)") List<String> bodyKinds,
-            @Metadata(description = "Runtime statistics for this route or processor, as an opaque JSON object (only present when metrics were requested)") Map<String, Object> statistics) {
+            @Metadata(description = "The formats of the payloads this processor has been reached with, from their Content-Type header, in the order first seen: json, xml, csv, yaml, text or binary, or the media type as it is for any other. More than one means the format varied (only present when the message history recorded a payload with a Content-Type)") List<String> bodyFormats,
+            @Metadata(description = "Runtime statistics for this route or processor, as an opaque JSON object (only present when metric is true and JMX is enabled)") Map<String, Object> statistics) {
     }
 
     /**
-     * The body types and kinds a line of the route structure has been reached with.
+     * The body types and kinds a line of the route structure has been reached with, and the formats of its payloads.
      */
-    record LineBodyTypes(List<String> types, List<String> kinds) {
+    record LineBodyTypes(List<String> types, List<String> kinds, List<String> formats) {
     }
 
     public record RouteEntry(
@@ -77,17 +79,18 @@ public class RouteStructureDevConsole extends AbstractDevConsole {
             @Metadata(description = "The source line number (only present when known)") Integer line,
             @Metadata(description = "The route description (only present when configured)") String description,
             @Metadata(description = "The checksum of the route as written, the same in every run: the facts a tool keeps per line hold for this version of the route (only present when known, as it needs camel-xml-io)") String checksum,
-            @Metadata(description = "The route's structure, one entry per processor (only present when the dump succeeded)") List<CodeEntry> code) {
+            @Metadata(description = "The route's structure, one entry per line: the route, its from and each step (only present when the dump succeeded)") List<CodeEntry> code) {
     }
 
     public record Response(@Metadata(description = "The routes") List<RouteEntry> routes) {
     }
 
-    @Metadata(label = "query", description = "Filters the routes matching by route id, route uri, and source location",
+    @Metadata(label = "query",
+              description = "Only include the routes whose route id, endpoint URI, source location or source file name matches this pattern (exact, wildcard such as foo* or regular expression)",
               javaType = "java.lang.String")
     public static final String FILTER = "filter";
 
-    @Metadata(label = "query", description = "Limits the number of entries displayed", javaType = "java.lang.Integer")
+    @Metadata(label = "query", description = "Maximum number of routes to show", javaType = "java.lang.Integer")
     public static final String LIMIT = "limit";
 
     @Metadata(label = "query",
@@ -96,7 +99,7 @@ public class RouteStructureDevConsole extends AbstractDevConsole {
     public static final String BRIEF = "brief";
 
     @Metadata(label = "query",
-              description = "Whether to include metrics such as number of messages processed (from JMX)",
+              description = "Whether to include metrics such as number of messages processed (from JMX, JSON output only)",
               javaType = "java.lang.Boolean", defaultValue = "false")
     public static final String METRIC = "metric";
 
@@ -106,7 +109,8 @@ public class RouteStructureDevConsole extends AbstractDevConsole {
     private static final int BODY_TYPES_COLUMN = 90;
 
     public RouteStructureDevConsole() {
-        super("camel", "route-structure", "Route Structure", "Dump route structure");
+        super("camel", "route-structure", "Route Structure",
+              "Shows the steps of each route as a tree, one line per step with its source line number, and the body types each step has been reached with");
     }
 
     @Override
@@ -275,7 +279,8 @@ public class RouteStructureDevConsole extends AbstractDevConsole {
             LineBodyTypes types = bodyTypes.get(counter - 1);
             code.add(new CodeEntry(
                     idx, line.type(), line.id(), line.level(), line.description(), Jsoner.escape(line.code()), uri,
-                    remote, types != null ? types.types() : null, types != null ? types.kinds() : null, statistics));
+                    remote, types != null ? types.types() : null, types != null ? types.kinds() : null,
+                    types != null && !types.formats().isEmpty() ? types.formats() : null, statistics));
         }
         return code;
     }
@@ -295,7 +300,8 @@ public class RouteStructureDevConsole extends AbstractDevConsole {
             if (registry != null && i >= 2 && id != null) {
                 List<String> found = registry.getBodyTypes(routeId, id);
                 if (!found.isEmpty()) {
-                    types = new LineBodyTypes(found, kindNames(registry.getBodyKinds(routeId, id)));
+                    types = new LineBodyTypes(
+                            found, kindNames(registry.getBodyKinds(routeId, id)), registry.getBodyFormats(routeId, id));
                 }
             }
             answer.add(types);
@@ -315,8 +321,9 @@ public class RouteStructureDevConsole extends AbstractDevConsole {
     }
 
     /**
-     * The body types by their simple class names, such as {@code String | LinkedHashMap}, followed by the kinds when
-     * there is more than one: {@code String | LinkedHashMap (payload and data)}.
+     * The body types by their simple class names, such as {@code String | LinkedHashMap}, followed by the formats of
+     * the payloads ({@code byte[] · json}), and by the kinds when there is more than one:
+     * {@code String | LinkedHashMap (payload and data)}.
      */
     static String bodyTypesText(LineBodyTypes types) {
         StringJoiner sj = new StringJoiner(" | ");
@@ -324,6 +331,9 @@ public class RouteStructureDevConsole extends AbstractDevConsole {
             sj.add(StringHelper.afterLast(type, ".", type));
         }
         String answer = sj.toString();
+        if (types.formats() != null && !types.formats().isEmpty()) {
+            answer += " · " + String.join(" | ", types.formats());
+        }
         if (types.kinds().size() > 1) {
             answer += " (" + mixedKindsText(types.kinds()) + ")";
         }

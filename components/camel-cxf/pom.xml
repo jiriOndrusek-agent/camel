@@ -24,7 +24,7 @@
     <parent>
         <groupId>org.apache.camel</groupId>
         <artifactId>components</artifactId>
-        <version>4.24.0-SNAPSHOT</version>
+        <version>4.25.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>camel-cxf-parent</artifactId>
@@ -41,6 +41,7 @@
         <module>camel-cxf-transport</module>
         <module>camel-cxf-rest</module>
         <module>camel-cxf-soap</module>
+        <module>camel-cxf-platform-http</module>
         <module>camel-cxf-spring-soap</module>
         <module>camel-cxf-spring-common</module>
         <module>camel-cxf-spring-rest</module>

@@ -51,6 +51,7 @@ public final class MojoHelper {
                         dir.resolve("camel-langchain4j-ingest"),
                         dir.resolve("camel-langchain4j-tokenizer"), dir.resolve("camel-langchain4j-tools"),
                         dir.resolve("camel-langchain4j-web-search"),
+                        dir.resolve("camel-langchain4j-core"),
                         dir.resolve("camel-mcp-server"),
                         dir.resolve("camel-qdrant"), dir.resolve("camel-milvus"), dir.resolve("camel-neo4j"),
                         dir.resolve("camel-openai"),
@@ -62,7 +63,8 @@ public final class MojoHelper {
             case "camel-avro-rpc":
                 return Collections.singletonList(dir.resolve("camel-avro-rpc-component"));
             case "camel-cxf":
-                return Arrays.asList(dir.resolve("camel-cxf-soap"), dir.resolve("camel-cxf-rest"));
+                return Arrays.asList(dir.resolve("camel-cxf-soap"), dir.resolve("camel-cxf-rest"),
+                        dir.resolve("camel-cxf-platform-http"));
             case "camel-salesforce":
                 return Collections.singletonList(dir.resolve("camel-salesforce-component"));
             case "camel-dhis2":

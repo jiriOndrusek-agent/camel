@@ -352,7 +352,7 @@ YAML::
       steps:
         - setHeader:
             name: CamelMetricsCounterIncrement
-            constant: 417.0
+            constant: "417.0"
         - to:
             uri: micrometer:counter:simple.counter
             parameters:
@@ -594,7 +594,7 @@ YAML::
       steps:
         - setHeader:
             name: CamelMetricsHistogramValue
-            constant: 992.0
+            constant: "992.0"
         - to:
             uri: micrometer:summary:simple.histogram
             parameters:
@@ -746,6 +746,10 @@ Instead of using the `MicrometerRoutePolicyFactory` you can define a
 dedicated `MicrometerRoutePolicy` per route you want to instrument, in case you only
 want to instrument a few selected routes.
 ====
+
+The `MicrometerRoutePolicy` cannot be combined with the `OpenTelemetryRoutePolicy` of the
+xref:components::opentelemetry-metrics-component.adoc[OpenTelemetry Metrics] component:
+a route that has both fails to start.
 
 From Java, you add the factory to the `CamelContext` as shown below:
 
@@ -978,6 +982,13 @@ camel.metrics.enableMessageHistory=true
 camel.metrics.binders=processor,jvm-info,file-descriptor
 ----
 
+
+=== Authorization observations
+
+See xref:manual::authorization-observability.adoc[Authorization observations]
+for optional decision events, low-cardinality metrics and verified-identity
+composition examples. Observations preserve the component's existing decision
+headers and error handling.
 
 === Using Camel Micrometer with Spring Boot
 

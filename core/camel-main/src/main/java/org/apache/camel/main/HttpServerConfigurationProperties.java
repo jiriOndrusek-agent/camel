@@ -47,6 +47,44 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     private String fileUploadDirectory;
     @Metadata(label = "advanced")
     private Long maxBodySize;
+    @Metadata(label = "advanced", defaultValue = "true")
+    private boolean mergeFormAttributes = true;
+    @Metadata(label = "advanced", defaultValue = "true")
+    private boolean deleteUploadedFilesOnEnd = true;
+    @Metadata(label = "advanced", defaultValue = "true")
+    private boolean preallocateBodyBuffer = true;
+
+    @Metadata(label = "security")
+    private boolean corsEnabled;
+    @Metadata(label = "security")
+    private String corsOrigins;
+    @Metadata(label = "security")
+    private String corsMethods;
+    @Metadata(label = "security")
+    private String corsHeaders;
+    @Metadata(label = "security")
+    private String corsExposedHeaders;
+    @Metadata(label = "security")
+    private Long corsAccessControlMaxAge;
+
+    @Metadata(label = "security")
+    private boolean sessionEnabled;
+    @Metadata(label = "security", defaultValue = "local", enums = "local,clustered")
+    private String sessionStoreType = "local";
+    @Metadata(label = "security", defaultValue = "vertx-web.session")
+    private String sessionCookieName = "vertx-web.session";
+    @Metadata(label = "security", defaultValue = "/")
+    private String sessionCookiePath = "/";
+    @Metadata(label = "security", defaultValue = "1800000")
+    private long sessionTimeout = 1800000;
+    @Metadata(label = "security")
+    private boolean sessionCookieSecure;
+    @Metadata(label = "security", defaultValue = "true")
+    private boolean sessionCookieHttpOnly = true;
+    @Metadata(label = "security", defaultValue = "strict", enums = "strict,lax,none")
+    private String sessionCookieSameSite = "strict";
+    @Metadata(label = "security", defaultValue = "16")
+    private int sessionIdMinLength = 16;
 
     @Metadata(label = "security")
     private boolean useGlobalSslContextParameters;
@@ -145,7 +183,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Hostname to use for binding embedded HTTP server
+     * The host name or IP address the embedded HTTP server binds to. The default 0.0.0.0 binds to all network
+     * interfaces.
      */
     public void setHost(String host) {
         this.host = host;
@@ -167,7 +206,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Context-path to use for embedded HTTP server
+     * The context path under which the embedded HTTP server serves all its endpoints, such as /api. The default / is
+     * the root path.
      */
     public void setPath(String path) {
         this.path = path;
@@ -178,10 +218,220 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Maximum HTTP body size the embedded HTTP server can accept.
+     * Maximum size in bytes of a request body the embedded HTTP server accepts; a larger request is rejected with HTTP
+     * 413. When not set, the Vert.x default of 10 MB applies; -1 means no limit.
      */
     public void setMaxBodySize(Long maxBodySize) {
         this.maxBodySize = maxBodySize;
+    }
+
+    public boolean isMergeFormAttributes() {
+        return mergeFormAttributes;
+    }
+
+    /**
+     * Whether the form attributes of a request (application/x-www-form-urlencoded or multipart/form-data) are merged
+     * into the request parameters.
+     */
+    public void setMergeFormAttributes(boolean mergeFormAttributes) {
+        this.mergeFormAttributes = mergeFormAttributes;
+    }
+
+    public boolean isDeleteUploadedFilesOnEnd() {
+        return deleteUploadedFilesOnEnd;
+    }
+
+    /**
+     * Whether the uploaded files are deleted from the file upload directory when the response has been sent.
+     */
+    public void setDeleteUploadedFilesOnEnd(boolean deleteUploadedFilesOnEnd) {
+        this.deleteUploadedFilesOnEnd = deleteUploadedFilesOnEnd;
+    }
+
+    public boolean isPreallocateBodyBuffer() {
+        return preallocateBodyBuffer;
+    }
+
+    /**
+     * Whether the buffer for the request body is pre-allocated, using the Content-Length header of the request to size
+     * it.
+     */
+    public void setPreallocateBodyBuffer(boolean preallocateBodyBuffer) {
+        this.preallocateBodyBuffer = preallocateBodyBuffer;
+    }
+
+    public boolean isCorsEnabled() {
+        return corsEnabled;
+    }
+
+    /**
+     * Whether the embedded HTTP server handles CORS (Cross-Origin Resource Sharing): it answers preflight requests and
+     * adds the Access-Control-* headers to the responses of requests with an Origin header.
+     */
+    public void setCorsEnabled(boolean corsEnabled) {
+        this.corsEnabled = corsEnabled;
+    }
+
+    public String getCorsOrigins() {
+        return corsOrigins;
+    }
+
+    /**
+     * Comma-separated list of origins (such as https://app.example.com) allowed to call the embedded HTTP server. A
+     * request from an origin in the list is answered with Access-Control-Allow-Origin and
+     * Access-Control-Allow-Credentials=true. When not set, the origin of every request is allowed (reflected back),
+     * without credentials.
+     */
+    public void setCorsOrigins(String corsOrigins) {
+        this.corsOrigins = corsOrigins;
+    }
+
+    public String getCorsMethods() {
+        return corsMethods;
+    }
+
+    /**
+     * Comma-separated list of the HTTP methods (such as GET,POST) allowed in a CORS request. When not set, the methods
+     * of the Access-Control-Request-Method header of the preflight request are allowed.
+     */
+    public void setCorsMethods(String corsMethods) {
+        this.corsMethods = corsMethods;
+    }
+
+    public String getCorsHeaders() {
+        return corsHeaders;
+    }
+
+    /**
+     * Comma-separated list of the HTTP headers allowed in a CORS request. When not set, the headers of the
+     * Access-Control-Request-Headers header of the preflight request are allowed.
+     */
+    public void setCorsHeaders(String corsHeaders) {
+        this.corsHeaders = corsHeaders;
+    }
+
+    public String getCorsExposedHeaders() {
+        return corsExposedHeaders;
+    }
+
+    /**
+     * Comma-separated list of the HTTP response headers a browser may expose to the calling script, sent as the
+     * Access-Control-Expose-Headers header.
+     */
+    public void setCorsExposedHeaders(String corsExposedHeaders) {
+        this.corsExposedHeaders = corsExposedHeaders;
+    }
+
+    public Long getCorsAccessControlMaxAge() {
+        return corsAccessControlMaxAge;
+    }
+
+    /**
+     * How long (in seconds) a browser may cache the answer of a preflight request, sent as the Access-Control-Max-Age
+     * header. When not set, the header is not sent.
+     */
+    public void setCorsAccessControlMaxAge(Long corsAccessControlMaxAge) {
+        this.corsAccessControlMaxAge = corsAccessControlMaxAge;
+    }
+
+    public boolean isSessionEnabled() {
+        return sessionEnabled;
+    }
+
+    /**
+     * Whether the embedded HTTP server keeps a session for each client, identified by a session cookie.
+     */
+    public void setSessionEnabled(boolean sessionEnabled) {
+        this.sessionEnabled = sessionEnabled;
+    }
+
+    public String getSessionStoreType() {
+        return sessionStoreType;
+    }
+
+    /**
+     * Where the sessions are stored: local (in memory of this application) or clustered (in the cluster of a clustered
+     * Vert.x instance, which must be provided in the registry).
+     */
+    public void setSessionStoreType(String sessionStoreType) {
+        this.sessionStoreType = sessionStoreType;
+    }
+
+    public String getSessionCookieName() {
+        return sessionCookieName;
+    }
+
+    /**
+     * The name of the session cookie.
+     */
+    public void setSessionCookieName(String sessionCookieName) {
+        this.sessionCookieName = sessionCookieName;
+    }
+
+    public String getSessionCookiePath() {
+        return sessionCookiePath;
+    }
+
+    /**
+     * The path of the session cookie.
+     */
+    public void setSessionCookiePath(String sessionCookiePath) {
+        this.sessionCookiePath = sessionCookiePath;
+    }
+
+    public long getSessionTimeout() {
+        return sessionTimeout;
+    }
+
+    /**
+     * The time in milliseconds after which a session without activity expires.
+     */
+    public void setSessionTimeout(long sessionTimeout) {
+        this.sessionTimeout = sessionTimeout;
+    }
+
+    public boolean isSessionCookieSecure() {
+        return sessionCookieSecure;
+    }
+
+    /**
+     * Whether the session cookie has the Secure flag, so browsers only send it over HTTPS.
+     */
+    public void setSessionCookieSecure(boolean sessionCookieSecure) {
+        this.sessionCookieSecure = sessionCookieSecure;
+    }
+
+    public boolean isSessionCookieHttpOnly() {
+        return sessionCookieHttpOnly;
+    }
+
+    /**
+     * Whether the session cookie has the HttpOnly flag, so scripts in the browser cannot read it.
+     */
+    public void setSessionCookieHttpOnly(boolean sessionCookieHttpOnly) {
+        this.sessionCookieHttpOnly = sessionCookieHttpOnly;
+    }
+
+    public String getSessionCookieSameSite() {
+        return sessionCookieSameSite;
+    }
+
+    /**
+     * The SameSite attribute of the session cookie: strict, lax or none.
+     */
+    public void setSessionCookieSameSite(String sessionCookieSameSite) {
+        this.sessionCookieSameSite = sessionCookieSameSite;
+    }
+
+    public int getSessionIdMinLength() {
+        return sessionIdMinLength;
+    }
+
+    /**
+     * The minimum length of the session id.
+     */
+    public void setSessionIdMinLength(int sessionIdMinLength) {
+        this.sessionIdMinLength = sessionIdMinLength;
     }
 
     public boolean isUseGlobalSslContextParameters() {
@@ -189,7 +439,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Whether to use global SSL configuration for securing the embedded HTTP server.
+     * Whether the embedded HTTP server serves HTTPS with the global SSL configuration (the camel.ssl options). When
+     * this option is not set, it is turned on automatically when the global SSL configuration is enabled.
      */
     public void setUseGlobalSslContextParameters(boolean useGlobalSslContextParameters) {
         this.useGlobalSslContextParameters = useGlobalSslContextParameters;
@@ -238,7 +489,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Additional directory that holds static content when static is enabled.
+     * Directory on the file system to serve the static content from, when staticEnabled is set. A file that is not in
+     * it is looked up on the classpath (at its root, in META-INF/resources, or under this directory name). When not
+     * set, files are served from the working directory, else from the classpath.
      */
     public void setStaticSourceDir(String staticSourceDir) {
         this.staticSourceDir = staticSourceDir;
@@ -261,8 +514,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Whether to enable HTTP authentication for embedded server (for standalone applications; not Spring Boot or
-     * Quarkus).
+     * Whether the embedded HTTP server authenticates the requests to authenticationPath: with HTTP Basic authentication
+     * when basicPropertiesFile is set, else with JWT bearer tokens when jwtKeystoreType is set. When neither is set,
+     * the server logs a warning and starts without authentication, or fails to start in the prod profile.
      */
     public void setAuthenticationEnabled(boolean authenticationEnabled) {
         this.authenticationEnabled = authenticationEnabled;
@@ -273,7 +527,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Set HTTP url path of embedded server that is protected by authentication configuration.
+     * The path that requires authentication when authenticationEnabled is set, relative to the context path (path),
+     * such as /api/*. A path ending with * also matches all the paths below it. When not set, /* is used, so every
+     * request requires authentication.
      */
     public void setAuthenticationPath(String authenticationPath) {
         this.authenticationPath = authenticationPath;
@@ -284,7 +540,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Sets the authentication realm
+     * The realm sent in the WWW-Authenticate header of an HTTP 401 response. The default is vertx-web for HTTP Basic
+     * authentication; with JWT authentication the header is only sent when a realm is set.
      */
     public void setAuthenticationRealm(String authenticationRealm) {
         this.authenticationRealm = authenticationRealm;
@@ -295,7 +552,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Name of the file that contains basic authentication info for Vert.x file auth provider.
+     * Properties file with the users, passwords and roles for HTTP Basic authentication, in the format of the Vert.x
+     * PropertyFileAuthentication (user.name=password,role), as a file path or classpath resource. Setting it selects
+     * HTTP Basic authentication when authenticationEnabled is set.
      */
     public void setBasicPropertiesFile(String basicPropertiesFile) {
         this.basicPropertiesFile = basicPropertiesFile;
@@ -306,7 +565,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Type of the keystore used for JWT tokens validation (jks, pkcs12, etc.).
+     * The type of the keystore with the keys for JWT token validation, such as jks or pkcs12. Setting it selects JWT
+     * bearer token authentication when authenticationEnabled is set and basicPropertiesFile is not; jwtKeystorePath and
+     * jwtKeystorePassword are then required.
      */
     public void setJwtKeystoreType(String jwtKeystoreType) {
         this.jwtKeystoreType = jwtKeystoreType;
@@ -317,7 +578,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Path to the keystore file used for JWT tokens validation.
+     * The keystore with the keys for JWT token validation, as a file path or classpath resource. Vert.x only uses the
+     * keys whose alias is the name of a JWT algorithm, such as RS256 or HS256.
      */
     public void setJwtKeystorePath(String jwtKeystorePath) {
         this.jwtKeystorePath = jwtKeystorePath;
@@ -328,7 +590,7 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Password from the keystore used for JWT tokens validation.
+     * The password of the JWT keystore (jwtKeystorePath), also used to read its keys.
      */
     public void setJwtKeystorePassword(String jwtKeystorePassword) {
         this.jwtKeystorePassword = jwtKeystorePassword;
@@ -377,8 +639,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
 
     /**
      * Whether to expose ai-tool routes as MCP tools, ai-resource routes as MCP resources and ai-prompt routes as MCP
-     * prompts. Requires camel-mcp-server on the classpath. Use {@link #setMcpTransport(String)} to choose streamable
-     * HTTP (default) or stdio for IDE subprocess integration. By default, the MCP server is not enabled.
+     * prompts. Requires camel-mcp-server on the classpath. Use mcpTransport to choose streamable HTTP (default) or
+     * stdio for IDE subprocess integration. By default, the MCP server is not enabled.
      */
     public void setMcpEnabled(boolean mcpEnabled) {
         this.mcpEnabled = mcpEnabled;
@@ -660,7 +922,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Hostname to use for binding embedded HTTP server
+     * The host name or IP address the embedded HTTP server binds to. The default 0.0.0.0 binds to all network
+     * interfaces.
      */
     public HttpServerConfigurationProperties withHost(String host) {
         this.host = host;
@@ -676,7 +939,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Context-path to use for embedded HTTP server
+     * The context path under which the embedded HTTP server serves all its endpoints, such as /api. The default / is
+     * the root path.
      */
     public HttpServerConfigurationProperties withPath(String path) {
         this.path = path;
@@ -684,7 +948,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Maximum HTTP body size the embedded HTTP server can accept.
+     * Maximum size in bytes of a request body the embedded HTTP server accepts; a larger request is rejected with HTTP
+     * 413. When not set, the Vert.x default of 10 MB applies; -1 means no limit.
      */
     public HttpServerConfigurationProperties withMaxBodySize(long maxBodySize) {
         this.maxBodySize = maxBodySize;
@@ -692,7 +957,155 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Whether to use global SSL configuration for securing the embedded HTTP server.
+     * Whether the form attributes of a request (application/x-www-form-urlencoded or multipart/form-data) are merged
+     * into the request parameters.
+     */
+    public HttpServerConfigurationProperties withMergeFormAttributes(boolean mergeFormAttributes) {
+        this.mergeFormAttributes = mergeFormAttributes;
+        return this;
+    }
+
+    /**
+     * Whether the uploaded files are deleted from the file upload directory when the response has been sent.
+     */
+    public HttpServerConfigurationProperties withDeleteUploadedFilesOnEnd(boolean deleteUploadedFilesOnEnd) {
+        this.deleteUploadedFilesOnEnd = deleteUploadedFilesOnEnd;
+        return this;
+    }
+
+    /**
+     * Whether the buffer for the request body is pre-allocated, using the Content-Length header of the request to size
+     * it.
+     */
+    public HttpServerConfigurationProperties withPreallocateBodyBuffer(boolean preallocateBodyBuffer) {
+        this.preallocateBodyBuffer = preallocateBodyBuffer;
+        return this;
+    }
+
+    /**
+     * Whether the embedded HTTP server handles CORS (Cross-Origin Resource Sharing).
+     */
+    public HttpServerConfigurationProperties withCorsEnabled(boolean corsEnabled) {
+        this.corsEnabled = corsEnabled;
+        return this;
+    }
+
+    /**
+     * Comma-separated list of origins allowed to call the embedded HTTP server. When not set, the origin of every
+     * request is allowed (reflected back), without credentials.
+     */
+    public HttpServerConfigurationProperties withCorsOrigins(String corsOrigins) {
+        this.corsOrigins = corsOrigins;
+        return this;
+    }
+
+    /**
+     * Comma-separated list of the HTTP methods allowed in a CORS request.
+     */
+    public HttpServerConfigurationProperties withCorsMethods(String corsMethods) {
+        this.corsMethods = corsMethods;
+        return this;
+    }
+
+    /**
+     * Comma-separated list of the HTTP headers allowed in a CORS request.
+     */
+    public HttpServerConfigurationProperties withCorsHeaders(String corsHeaders) {
+        this.corsHeaders = corsHeaders;
+        return this;
+    }
+
+    /**
+     * Comma-separated list of the HTTP response headers a browser may expose to the calling script.
+     */
+    public HttpServerConfigurationProperties withCorsExposedHeaders(String corsExposedHeaders) {
+        this.corsExposedHeaders = corsExposedHeaders;
+        return this;
+    }
+
+    /**
+     * How long (in seconds) a browser may cache the answer of a preflight request.
+     */
+    public HttpServerConfigurationProperties withCorsAccessControlMaxAge(long corsAccessControlMaxAge) {
+        this.corsAccessControlMaxAge = corsAccessControlMaxAge;
+        return this;
+    }
+
+    /**
+     * Whether the embedded HTTP server keeps a session for each client, identified by a session cookie.
+     */
+    public HttpServerConfigurationProperties withSessionEnabled(boolean sessionEnabled) {
+        this.sessionEnabled = sessionEnabled;
+        return this;
+    }
+
+    /**
+     * Where the sessions are stored: local or clustered.
+     */
+    public HttpServerConfigurationProperties withSessionStoreType(String sessionStoreType) {
+        this.sessionStoreType = sessionStoreType;
+        return this;
+    }
+
+    /**
+     * The name of the session cookie.
+     */
+    public HttpServerConfigurationProperties withSessionCookieName(String sessionCookieName) {
+        this.sessionCookieName = sessionCookieName;
+        return this;
+    }
+
+    /**
+     * The path of the session cookie.
+     */
+    public HttpServerConfigurationProperties withSessionCookiePath(String sessionCookiePath) {
+        this.sessionCookiePath = sessionCookiePath;
+        return this;
+    }
+
+    /**
+     * The time in milliseconds after which a session without activity expires.
+     */
+    public HttpServerConfigurationProperties withSessionTimeout(long sessionTimeout) {
+        this.sessionTimeout = sessionTimeout;
+        return this;
+    }
+
+    /**
+     * Whether the session cookie has the Secure flag, so browsers only send it over HTTPS.
+     */
+    public HttpServerConfigurationProperties withSessionCookieSecure(boolean sessionCookieSecure) {
+        this.sessionCookieSecure = sessionCookieSecure;
+        return this;
+    }
+
+    /**
+     * Whether the session cookie has the HttpOnly flag, so scripts in the browser cannot read it.
+     */
+    public HttpServerConfigurationProperties withSessionCookieHttpOnly(boolean sessionCookieHttpOnly) {
+        this.sessionCookieHttpOnly = sessionCookieHttpOnly;
+        return this;
+    }
+
+    /**
+     * The SameSite attribute of the session cookie: strict, lax or none.
+     */
+    public HttpServerConfigurationProperties withSessionCookieSameSite(String sessionCookieSameSite) {
+        this.sessionCookieSameSite = sessionCookieSameSite;
+        return this;
+    }
+
+    /**
+     * The minimum length of the session id.
+     */
+    public HttpServerConfigurationProperties withSessionIdMinLength(int sessionIdMinLength) {
+        this.sessionIdMinLength = sessionIdMinLength;
+        return this;
+    }
+
+    /**
+     * Whether the embedded HTTP server serves HTTPS with the global SSL configuration (the camel.ssl options). When
+     * this option is not set, it is turned on automatically when the global SSL configuration is enabled.
      */
     public HttpServerConfigurationProperties withUseGlobalSslContextParameters(boolean useGlobalSslContextParameters) {
         this.useGlobalSslContextParameters = useGlobalSslContextParameters;
@@ -729,7 +1142,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Additional directory that holds static content when static is enabled.
+     * Directory on the file system to serve the static content from, when staticEnabled is set. A file that is not in
+     * it is looked up on the classpath (at its root, in META-INF/resources, or under this directory name). When not
+     * set, files are served from the working directory, else from the classpath.
      */
     public HttpServerConfigurationProperties withStaticSourceDir(String staticSourceDir) {
         this.staticSourceDir = staticSourceDir;
@@ -746,8 +1161,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Whether to enable HTTP authentication for embedded server (for standalone applications; not Spring Boot or
-     * Quarkus).
+     * Whether the embedded HTTP server authenticates the requests to authenticationPath: with HTTP Basic authentication
+     * when basicPropertiesFile is set, else with JWT bearer tokens when jwtKeystoreType is set. When neither is set,
+     * the server logs a warning and starts without authentication, or fails to start in the prod profile.
      */
     public HttpServerConfigurationProperties withAuthenticationEnabled(boolean authenticationEnabled) {
         this.authenticationEnabled = authenticationEnabled;
@@ -755,7 +1171,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Set HTTP url path of embedded server that is protected by authentication configuration.
+     * The path that requires authentication when authenticationEnabled is set, relative to the context path (path),
+     * such as /api/*. A path ending with * also matches all the paths below it. When not set, /* is used, so every
+     * request requires authentication.
      */
     public HttpServerConfigurationProperties withAuthenticationPath(String authenticationPath) {
         this.authenticationPath = authenticationPath;
@@ -763,7 +1181,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Sets the authentication realm
+     * The realm sent in the WWW-Authenticate header of an HTTP 401 response. The default is vertx-web for HTTP Basic
+     * authentication; with JWT authentication the header is only sent when a realm is set.
      */
     public HttpServerConfigurationProperties withAuthenticationRealm(String authenticationRealm) {
         this.authenticationRealm = authenticationRealm;
@@ -771,7 +1190,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Name of the file that contains basic authentication info for Vert.x file auth provider.
+     * Properties file with the users, passwords and roles for HTTP Basic authentication, in the format of the Vert.x
+     * PropertyFileAuthentication (user.name=password,role), as a file path or classpath resource. Setting it selects
+     * HTTP Basic authentication when authenticationEnabled is set.
      */
     public HttpServerConfigurationProperties withBasicPropertiesFile(String basicPropertiesFile) {
         this.basicPropertiesFile = basicPropertiesFile;
@@ -779,7 +1200,9 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Type of the keystore used for JWT tokens validation (jks, pkcs12, etc.).
+     * The type of the keystore with the keys for JWT token validation, such as jks or pkcs12. Setting it selects JWT
+     * bearer token authentication when authenticationEnabled is set and basicPropertiesFile is not; jwtKeystorePath and
+     * jwtKeystorePassword are then required.
      */
     public HttpServerConfigurationProperties withJwtKeystoreType(String jwtKeystoreType) {
         this.jwtKeystoreType = jwtKeystoreType;
@@ -787,7 +1210,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Path to the keystore file used for JWT tokens validation.
+     * The keystore with the keys for JWT token validation, as a file path or classpath resource. Vert.x only uses the
+     * keys whose alias is the name of a JWT algorithm, such as RS256 or HS256.
      */
     public HttpServerConfigurationProperties withJwtKeystorePath(String jwtKeystorePath) {
         this.jwtKeystorePath = jwtKeystorePath;
@@ -795,7 +1219,7 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
     }
 
     /**
-     * Password from the keystore used for JWT tokens validation.
+     * The password of the JWT keystore (jwtKeystorePath), also used to read its keys.
      */
     public HttpServerConfigurationProperties withJwtKeystorePassword(String jwtKeystorePassword) {
         this.jwtKeystorePassword = jwtKeystorePassword;
@@ -833,8 +1257,8 @@ public class HttpServerConfigurationProperties implements BootstrapCloseable {
 
     /**
      * Whether to expose ai-tool routes as MCP tools, ai-resource routes as MCP resources and ai-prompt routes as MCP
-     * prompts. Requires camel-mcp-server on the classpath. Use {@link #setMcpTransport(String)} to choose streamable
-     * HTTP (default) or stdio for IDE subprocess integration. By default, the MCP server is not enabled.
+     * prompts. Requires camel-mcp-server on the classpath. Use mcpTransport to choose streamable HTTP (default) or
+     * stdio for IDE subprocess integration. By default, the MCP server is not enabled.
      */
     public HttpServerConfigurationProperties withMcpEnabled(boolean mcpEnabled) {
         this.mcpEnabled = mcpEnabled;

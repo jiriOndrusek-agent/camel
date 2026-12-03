@@ -334,7 +334,7 @@ class ActionClientTest {
 
     @Test
     void versions() {
-        assertThat(ActionClient.isAtLeast("4.24.0-SNAPSHOT", 4, 24)).isTrue();
+        assertThat(ActionClient.isAtLeast("4.25.0-SNAPSHOT", 4, 24)).isTrue();
         assertThat(ActionClient.isAtLeast("4.24.1", 4, 21)).isTrue();
         assertThat(ActionClient.isAtLeast("4.22.0", 4, 24)).isFalse();
         assertThat(ActionClient.isAtLeast("3.22.0", 4, 21)).isFalse();
@@ -387,5 +387,18 @@ class ActionClientTest {
 
     private static JsonObject json(String text) {
         return (JsonObject) Jsoner.deserialize(text, (JsonObject) null);
+    }
+
+    @Test
+    void theKameletsVersionOfAnIntegration() {
+        // camel run --kamelets-version, which the TUI and the route-structure tools look the Kamelets up in (CAMEL-27475)
+        JsonObject status = (JsonObject) Jsoner.deserialize("""
+                {"properties": {"properties": [
+                  {"key": "camel.main.name", "value": "csv-to-db"},
+                  {"key": "camel.jbang.kameletsVersion", "value": "4.25.0-SNAPSHOT"}]}}
+                """, (JsonObject) null);
+        assertThat(ActionClient.kameletsVersionOf(status)).isEqualTo("4.25.0-SNAPSHOT");
+        JsonObject none = (JsonObject) Jsoner.deserialize("{\"properties\": {\"properties\": []}}", (JsonObject) null);
+        assertThat(ActionClient.kameletsVersionOf(none)).isNull();
     }
 }

@@ -16,14 +16,11 @@
  */
 package org.apache.camel.processor.keyvalue.jpa;
 
-import java.sql.SQLException;
-import java.sql.SQLIntegrityConstraintViolationException;
 import java.time.Duration;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 
-import jakarta.persistence.EntityExistsException;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.PersistenceException;
@@ -44,6 +41,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.apache.camel.component.jpa.JpaHelper.getTargetEntityManager;
+import static org.apache.camel.component.jpa.JpaHelper.isConstraintViolation;
 
 /**
  * A JPA-based {@link KeyValueRepository} that stores entries as {@link KeyValueEntry} entities.
@@ -57,7 +55,8 @@ import static org.apache.camel.component.jpa.JpaHelper.getTargetEntityManager;
  * @since 4.23
  */
 @Metadata(label = "bean",
-          description = "A JPA-based KeyValueRepository that stores entries using JPA entities.",
+          description = "Key-value repository that stores the entries in the CAMEL_KEYVALUE table through JPA, with an"
+                        + " optional time to live per entry.",
           annotations = { "interfaceName=org.apache.camel.spi.KeyValueRepository" })
 @Configurer(metadataOnly = true)
 @ManagedResource(description = "JPA based key-value repository")
@@ -83,13 +82,22 @@ public class JpaKeyValueRepository extends ServiceSupport implements KeyValueRep
 
     private static final Logger LOG = LoggerFactory.getLogger(JpaKeyValueRepository.class);
 
-    @Metadata(description = "The JPA EntityManagerFactory to use", required = true)
+    @Metadata(description = "The JPA EntityManagerFactory of the persistence unit that holds the KeyValueEntry entity (table"
+                            + " CAMEL_KEYVALUE).",
+              required = true)
     private EntityManagerFactory entityManagerFactory;
-    @Metadata(description = "The TransactionStrategy to use for transactional operations")
+    @Metadata(description = "The TransactionStrategy that runs each operation in a transaction. When not set, a Spring"
+                            + " JpaTransactionManager is created from the entityManagerFactory.")
     private TransactionStrategy transactionStrategy;
-    @Metadata(description = "Whether to join an existing transaction", defaultValue = "true")
+    @Metadata(description = "Whether the EntityManager joins the current transaction (EntityManager.joinTransaction()) before"
+                            + " each operation. Turn it off if this does not work with your JPA provider, for example with a"
+                            + " RESOURCE_LOCAL persistence unit.",
+              defaultValue = "true")
     private boolean joinTransaction = true;
-    @Metadata(description = "Whether to use a shared EntityManager", defaultValue = "false")
+    @Metadata(description = "Whether to use a Spring shared EntityManager (SharedEntityManagerCreator), which uses the"
+                            + " EntityManager of the current Spring-managed transaction, instead of creating an EntityManager for"
+                            + " each operation.",
+              defaultValue = "false")
     private boolean sharedEntityManager;
     @Metadata(label = "advanced,security",
               description = "Sets an ObjectInputFilter pattern (jdk.serialFilter syntax) applied when deserializing"
@@ -384,7 +392,7 @@ public class JpaKeyValueRepository extends ServiceSupport implements KeyValueRep
     }
 
     @Override
-    @ManagedAttribute(description = "The number of non-expired entries in the repository")
+    @ManagedOperation(description = "The number of non-expired entries in the repository")
     public int size() {
         final int[] rc = new int[1];
         final EntityManager entityManager
@@ -539,24 +547,5 @@ public class JpaKeyValueRepository extends ServiceSupport implements KeyValueRep
         } catch (Exception e) {
             // ignore
         }
-    }
-
-    private static boolean isConstraintViolation(Exception ex) {
-        Throwable cause = ex;
-        while (cause != null) {
-            if (cause instanceof SQLIntegrityConstraintViolationException) {
-                return true;
-            }
-            if (cause instanceof EntityExistsException) {
-                return true;
-            }
-            // drivers such as the PostgreSQL and SQL Server ones report it only with the SQL state class 23
-            if (cause instanceof SQLException sqlException && sqlException.getSQLState() != null
-                    && sqlException.getSQLState().startsWith("23")) {
-                return true;
-            }
-            cause = cause.getCause();
-        }
-        return false;
     }
 }

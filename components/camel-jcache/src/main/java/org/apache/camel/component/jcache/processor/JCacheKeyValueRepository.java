@@ -33,6 +33,7 @@ import org.apache.camel.component.jcache.JCacheConfiguration;
 import org.apache.camel.component.jcache.JCacheHelper;
 import org.apache.camel.component.jcache.JCacheManager;
 import org.apache.camel.spi.Configurer;
+import org.apache.camel.spi.InMemoryStrategy;
 import org.apache.camel.spi.KeyValueRepository;
 import org.apache.camel.spi.Metadata;
 import org.apache.camel.support.KeyValueRepositoryHelper;
@@ -53,17 +54,20 @@ import org.apache.camel.util.ObjectHelper;
  * @since 4.23
  */
 @Metadata(label = "bean",
-          description = "A JCache-based KeyValueRepository with per-entry TTL support.",
+          description = "Key-value repository that keeps the entries in a JCache (JSR-107) cache, with a time to live per"
+                        + " entry (an expired entry is removed when it is read).",
           annotations = { "interfaceName=org.apache.camel.spi.KeyValueRepository" })
 @Configurer(metadataOnly = true)
 @ManagedResource(description = "JCache based key-value repository")
-public class JCacheKeyValueRepository extends ServiceSupport implements CamelContextAware, KeyValueRepository {
+public class JCacheKeyValueRepository extends ServiceSupport
+        implements CamelContextAware, KeyValueRepository, InMemoryStrategy {
 
     private CamelContext camelContext;
     private Cache<String, KeyValueTtlValue> cache;
     private JCacheManager<String, KeyValueTtlValue> cacheManager;
 
-    @Metadata(description = "Configuration for JCache")
+    @Metadata(description = "The JCache settings: the name of the cache (cacheName), the CachingProvider and its configuration"
+                            + " URI, the cache configuration, and whether to create the cache when it does not exist.")
     private JCacheConfiguration configuration;
 
     /**
@@ -239,8 +243,17 @@ public class JCacheKeyValueRepository extends ServiceSupport implements CamelCon
         cache.clear();
     }
 
+    /**
+     * Whether the entries are kept only in memory; see {@link JCacheHelper#isInMemory(Cache)}.
+     */
     @Override
-    @ManagedAttribute(description = "The number of entries in the repository")
+    @ManagedAttribute(description = "Whether the entries are kept only in memory (lost when the application stops)")
+    public boolean isInMemory() {
+        return JCacheHelper.isInMemory(cache);
+    }
+
+    @Override
+    @ManagedOperation(description = "The number of entries in the repository")
     public int size() {
         return keys().size();
     }

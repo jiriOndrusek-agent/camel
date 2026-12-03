@@ -16,14 +16,19 @@
  */
 package org.apache.camel.component.kafka;
 
+import java.io.IOException;
+import java.security.GeneralSecurityException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Properties;
 import java.util.stream.Collectors;
 
+import javax.net.ssl.SSLContext;
+
+import org.apache.camel.CamelContext;
 import org.apache.camel.RuntimeCamelException;
 import org.apache.camel.component.kafka.security.KafkaAuthType;
 import org.apache.camel.component.kafka.security.KafkaSecurityConfigurer;
@@ -33,21 +38,16 @@ import org.apache.camel.spi.HeaderFilterStrategy;
 import org.apache.camel.spi.HeaderFilterStrategyAware;
 import org.apache.camel.spi.UriParam;
 import org.apache.camel.spi.UriParams;
-import org.apache.camel.support.ResourceHelper;
-import org.apache.camel.support.jsse.CipherSuitesParameters;
-import org.apache.camel.support.jsse.KeyManagersParameters;
-import org.apache.camel.support.jsse.KeyStoreParameters;
 import org.apache.camel.support.jsse.SSLContextParameters;
-import org.apache.camel.support.jsse.SecureSocketProtocolsParameters;
-import org.apache.camel.support.jsse.TrustManagersParameters;
 import org.apache.camel.util.ObjectHelper;
-import org.apache.camel.util.StringHelper;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.internals.BrokerSecurityConfigs;
 import org.apache.kafka.common.security.auth.SecurityProtocol;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Base configuration of the Camel Kafka endpoints: the brokers, the client id, the connection, metrics and backoff
@@ -62,6 +62,14 @@ import org.apache.kafka.common.security.auth.SecurityProtocol;
  */
 @UriParams
 public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilterStrategyAware {
+
+    private static final Logger LOG = LoggerFactory.getLogger(KafkaClientConfiguration.class);
+
+    /** Whether ignored additional SSL properties have been logged once for this endpoint configuration. */
+    private volatile boolean ignoredSslAdditionalPropertiesLogged;
+
+    /** Whether ignored SSL endpoint options have been logged once for this endpoint configuration. */
+    private volatile boolean ignoredSslEndpointOptionsLogged;
 
     @UriParam(label = "common",
               description = "URL of the Kafka brokers to use. The format is host1:port1,host2:port2, and the list can be a "
@@ -112,10 +120,13 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     private Integer connectionMaxIdleMs = 540000;
     // receive.buffer.bytes
     @UriParam(label = "common", defaultValue = "65536",
-              description = "The size of the TCP receive buffer (SO_RCVBUF) to use when reading data.")
+              description = "The size of the TCP receive buffer (SO_RCVBUF) to use when reading data. If the value is -1, "
+                            + "the OS default will be used.")
     private Integer receiveBufferBytes = 65536;
     // send.buffer.bytes
-    @UriParam(label = "common", defaultValue = "131072", description = "Socket write buffer size")
+    @UriParam(label = "common", defaultValue = "131072",
+              description = "The size of the TCP send buffer (SO_SNDBUF) to use when sending data. If the value is -1, the "
+                            + "OS default will be used.")
     private Integer sendBufferBytes = 131072;
     // metadata.max.age.ms
     @UriParam(label = "common", defaultValue = "300000",
@@ -125,9 +136,11 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     private Integer metadataMaxAgeMs = 300000;
     // metric.reporters
     @UriParam(label = "common",
-              description = "A list of classes to use as metrics reporters. Implementing the MetricReporter interface allows"
-                            + " plugging in classes that will be notified of new metric creation. The JmxReporter is always "
-                            + "included to register JMX statistics.")
+              description = "A list of classes to use as metrics reporters. Implementing the "
+                            + "org.apache.kafka.common.metrics.MetricsReporter interface allows plugging in classes that will "
+                            + "be notified of new metric creation. When custom reporters are set and "
+                            + "org.apache.kafka.common.metrics.JmxReporter is needed, it has to be explicitly added to the "
+                            + "list.")
     private String metricReporters;
     // metrics.num.samples
     @UriParam(label = "common", defaultValue = "2", description = "The number of samples maintained to compute metrics.")
@@ -137,9 +150,10 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     private Integer metricsSampleWindowMs = 30000;
     // reconnect.backoff.ms
     @UriParam(label = "common", defaultValue = "50",
-              description = "The amount of time to wait before attempting to reconnect to a given host. This avoids "
-                            + "repeatedly connecting to a host in a tight loop. This backoff applies to all requests sent by "
-                            + "the consumer to the broker.")
+              description = "The base amount of time to wait before attempting to reconnect to a given host. This avoids "
+                            + "repeatedly connecting to a host in a tight loop. This backoff applies to all connection "
+                            + "attempts by the client to a broker. This value is the initial backoff value and will increase "
+                            + "exponentially for each consecutive connection failure, up to the reconnectBackoffMaxMs value.")
     private Integer reconnectBackoffMs = 50;
     // reconnect.backoff.max.ms
     @UriParam(label = "common", defaultValue = "1000",
@@ -150,9 +164,11 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     private Integer reconnectBackoffMaxMs = 1000;
     // SSL
     @UriParam(label = "common,security",
-              description = "SSL configuration using a Camel SSLContextParameters object. If configured, it's applied before"
-                            + " the other SSL endpoint parameters. NOTE: Kafka only supports loading keystore from file "
-                            + "locations, so prefix the location with file: in the KeyStoreParameters.resource option.")
+              description = "SSL configuration using a Camel SSLContextParameters object. When configured, Camel "
+                            + "creates Kafka TLS engines with its own SslEngineFactory and this SSL context. It takes "
+                            + "precedence over the other SSL endpoint options and additionalProperties entries whose "
+                            + "names start with ssl.; only sslEndpointAlgorithm remains applicable for broker hostname "
+                            + "verification.")
     private SSLContextParameters sslContextParameters;
     // SSL
     // ssl.key.password
@@ -181,28 +197,26 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     private String sslTruststorePassword;
     // SSL
     // ssl.enabled.protocols
-    @UriParam(label = "common,security",
-              description = "The list of protocols enabled for SSL connections. The default is TLSv1.2,TLSv1.3 when running "
-                            + "with Java 11 or newer, TLSv1.2 otherwise. With the default value for Java 11, clients and "
-                            + "servers will prefer TLSv1.3 if both support it and fallback to TLSv1.2 otherwise (assuming both"
-                            + " support at least TLSv1.2). This default should be fine for most cases. Also see the config "
-                            + "documentation for SslProtocol.")
+    @UriParam(label = "common,security", defaultValue = SslConfigs.DEFAULT_SSL_ENABLED_PROTOCOLS,
+              description = "The list of protocols enabled for SSL connections. The default is TLSv1.2,TLSv1.3. This means "
+                            + "that clients and servers will prefer TLSv1.3 if both support it and fallback to TLSv1.2 "
+                            + "otherwise (assuming both support at least TLSv1.2). This default should be fine for most use "
+                            + "cases. Also see the documentation of sslProtocol to understand how it can impact the TLS "
+                            + "version negotiation behavior.")
     private String sslEnabledProtocols = SslConfigs.DEFAULT_SSL_ENABLED_PROTOCOLS;
     // ssl.keystore.type
     @UriParam(label = "common,security", defaultValue = SslConfigs.DEFAULT_SSL_KEYSTORE_TYPE,
-              description = "The file format of the key store file. This is optional for the client. The default value is "
-                            + "JKS")
+              description = "The file format of the key store file. This is optional for the client. The supported values "
+                            + "are JKS, PKCS12 and PEM.")
     private String sslKeystoreType = SslConfigs.DEFAULT_SSL_KEYSTORE_TYPE;
     // ssl.protocol
-    @UriParam(label = "common,security",
-              description = "The SSL protocol used to generate the SSLContext. The default is TLSv1.3 when running with Java"
-                            + " 11 or newer, TLSv1.2 otherwise. This value should be fine for most use cases. Allowed values "
-                            + "in recent JVMs are TLSv1.2 and TLSv1.3. TLS, TLSv1.1, SSL, SSLv2 and SSLv3 may be supported in "
-                            + "older JVMs, but their usage is discouraged due to known security vulnerabilities. With the "
-                            + "default value for this config and sslEnabledProtocols, clients will downgrade to TLSv1.2 if the"
-                            + " server does not support TLSv1.3. If this config is set to TLSv1.2, clients will not use "
-                            + "TLSv1.3 even if it is one of the values in sslEnabledProtocols and the server only supports "
-                            + "TLSv1.3.")
+    @UriParam(label = "common,security", defaultValue = SslConfigs.DEFAULT_SSL_PROTOCOL,
+              description = "The SSL protocol used to generate the SSLContext. The default is TLSv1.3, which should be fine "
+                            + "for most use cases. A typical alternative to the default is TLSv1.2. Allowed values for this "
+                            + "config are dependent on the JVM. Clients using the defaults for this config and "
+                            + "sslEnabledProtocols will downgrade to TLSv1.2 if the server does not support TLSv1.3. If this "
+                            + "config is set to TLSv1.2, however, clients will not use TLSv1.3 even if it is one of the values "
+                            + "in sslEnabledProtocols and the server only supports TLSv1.3.")
     private String sslProtocol = SslConfigs.DEFAULT_SSL_PROTOCOL;
     // ssl.provider
     @UriParam(label = "common,security",
@@ -211,7 +225,7 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     private String sslProvider;
     // ssl.truststore.type
     @UriParam(label = "common,security", defaultValue = SslConfigs.DEFAULT_SSL_TRUSTSTORE_TYPE,
-              description = "The file format of the trust store file. The default value is JKS.")
+              description = "The file format of the trust store file. The supported values are JKS, PKCS12 and PEM.")
     private String sslTruststoreType = SslConfigs.DEFAULT_SSL_TRUSTSTORE_TYPE;
     // SSL
     // ssl.cipher.suites
@@ -273,8 +287,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
               description = "A list of rules for mapping from principal names to short names (typically operating system "
                             + "usernames). The rules are evaluated in order, and the first rule that matches a principal name "
                             + "is used to map it to a short name. Any later rules in the list are ignored. By default, "
-                            + "principal names of the form {username}/{hostname}{REALM} are mapped to {username}. For more "
-                            + "details on the format, please see the Security Authorization and ACLs documentation (at the "
+                            + "principal names made of a username, a hostname and a Kerberos realm are mapped to the "
+                            + "username. For more details on the format, please see the Security Authorization and ACLs documentation (at the "
                             + "Apache Kafka project website). Multiple values can be separated by comma")
     // sasl.kerberos.principal.to.local.rules
     private String kerberosPrincipalToLocalRules;
@@ -380,7 +394,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
                             + "prefixed with camel.component.kafka.additional-properties "
                             + "(camel.component.kafka-share.additional-properties for the Kafka Share component) followed by "
                             + "the property name enclosed in square brackets, for example the delivery.timeout.ms property in "
-                            + "square brackets.")
+                            + "square brackets."
+                            + " When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine.")
     private Map<String, Object> additionalProperties = new HashMap<>();
     @UriParam(label = "common", defaultValue = "30000",
               description = "Timeout in milliseconds to wait gracefully for the consumer or producer to shut down and "
@@ -396,6 +411,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
         try {
             KafkaClientConfiguration copy = (KafkaClientConfiguration) clone();
             copy.additionalProperties = new HashMap<>(this.additionalProperties);
+            copy.ignoredSslAdditionalPropertiesLogged = false;
+            copy.ignoredSslEndpointOptionsLogged = false;
             return copy;
         } catch (CloneNotSupportedException e) {
             throw new RuntimeCamelException(e);
@@ -536,15 +553,20 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * Adds the SSL, security protocol and SASL options. The sslContextParameters are applied before the SSL endpoint
-     * options.
+     * Adds the SSL, security protocol and SASL options. When sslContextParameters is configured, its SSL context takes
+     * precedence over the Kafka SSL endpoint options and is used by CamelSslEngineFactory.
      */
     protected void applySecurityProperties(Properties props) {
         String protocol = resolveSecurityProtocol();
         if (sslContextParameters != null) {
-            applySslConfigurationFromContext(props, sslContextParameters);
+            logIgnoredSslEndpointOptions();
+            if (isSsl(protocol)) {
+                props.put(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG, CamelSslEngineFactory.class);
+                applySslEndpointIdentificationAlgorithm(props);
+            }
+        } else {
+            applySslConfigurationFromOptions(props, protocol);
         }
-        applySslConfigurationFromOptions(props, protocol);
 
         addPropertyIfNotEmpty(props, CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, protocol);
 
@@ -553,17 +575,124 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
         }
     }
 
+    private void logIgnoredSslEndpointOptions() {
+        if (ignoredSslEndpointOptionsLogged) {
+            return;
+        }
+
+        List<String> ignored = new ArrayList<>();
+        addIgnoredSslOption(ignored, "sslKeyPassword", getSslKeyPassword());
+        addIgnoredSslOption(ignored, "sslKeystoreLocation", getSslKeystoreLocation());
+        addIgnoredSslOption(ignored, "sslKeystorePassword", getSslKeystorePassword());
+        addIgnoredSslOption(ignored, "sslTruststoreLocation", getSslTruststoreLocation());
+        addIgnoredSslOption(ignored, "sslTruststorePassword", getSslTruststorePassword());
+        addIgnoredSslOption(ignored, "sslCipherSuites", getSslCipherSuites());
+        addIgnoredSslOption(ignored, "sslEnabledProtocols", getSslEnabledProtocols(),
+                SslConfigs.DEFAULT_SSL_ENABLED_PROTOCOLS);
+        addIgnoredSslOptionIgnoreCase(ignored, "sslKeystoreType", getSslKeystoreType(),
+                SslConfigs.DEFAULT_SSL_KEYSTORE_TYPE);
+        addIgnoredSslOption(ignored, "sslProtocol", getSslProtocol(), SslConfigs.DEFAULT_SSL_PROTOCOL);
+        addIgnoredSslOption(ignored, "sslProvider", getSslProvider());
+        addIgnoredSslOptionIgnoreCase(ignored, "sslTruststoreType", getSslTruststoreType(),
+                SslConfigs.DEFAULT_SSL_TRUSTSTORE_TYPE);
+        addIgnoredSslOption(ignored, "sslKeymanagerAlgorithm", getSslKeymanagerAlgorithm(), "SunX509");
+        addIgnoredSslOption(ignored, "sslTrustmanagerAlgorithm", getSslTrustmanagerAlgorithm(), "PKIX");
+
+        if (ignored.isEmpty()) {
+            return;
+        }
+
+        synchronized (this) {
+            if (!ignoredSslEndpointOptionsLogged) {
+                ignored.sort(String::compareTo);
+                ignoredSslEndpointOptionsLogged = true;
+                LOG.warn(
+                        "Ignoring Kafka SSL endpoint options {} because sslContextParameters configures the complete TLS engine; "
+                         + "configure endpoint-specific sslContextParameters to use different TLS settings",
+                        ignored);
+            }
+        }
+    }
+
+    private static void addIgnoredSslOption(List<String> ignored, String option, String value) {
+        if (ObjectHelper.isNotEmpty(value)) {
+            ignored.add(option);
+        }
+    }
+
+    private static void addIgnoredSslOption(List<String> ignored, String option, String value, String defaultValue) {
+        if (ObjectHelper.isNotEmpty(value) && !value.equals(defaultValue)) {
+            ignored.add(option);
+        }
+    }
+
+    private static void addIgnoredSslOptionIgnoreCase(
+            List<String> ignored, String option, String value, String defaultValue) {
+        if (ObjectHelper.isNotEmpty(value) && !value.equalsIgnoreCase(defaultValue)) {
+            ignored.add(option);
+        }
+    }
+
+    /**
+     * Supplies the Camel-created SSL context to Kafka's custom SSL engine factory. Call this after applying additional
+     * properties, so a final security.protocol override can disable TLS.
+     *
+     * @param props        the Kafka client properties
+     * @param camelContext the Camel context used to create the SSL context
+     */
+    public void configureSslEngineFactory(Properties props, CamelContext camelContext) {
+        if (sslContextParameters == null) {
+            return;
+        }
+
+        if (!isSsl(props.getProperty(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG))) {
+            props.remove(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG);
+            props.remove(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG);
+            props.remove(CamelSslEngineFactory.SSL_CONTEXT_CONFIG);
+            return;
+        }
+
+        props.put(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG, CamelSslEngineFactory.class);
+        props.put(CamelSslEngineFactory.SSL_CONTEXT_CONFIG, createSslContext(camelContext));
+    }
+
+    private SSLContext createSslContext(CamelContext camelContext) {
+        try {
+            return sslContextParameters.createSSLContext(camelContext);
+        } catch (GeneralSecurityException | IOException e) {
+            throw new RuntimeCamelException("Failed to create SSLContext from sslContextParameters", e);
+        }
+    }
+
     /**
      * Adds the additional properties, which override any option set before.
      */
     protected void applyAdditionalProperties(Properties props) {
         if (!ObjectHelper.isEmpty(getAdditionalProperties())) {
+            List<String> ignoredSslProperties = new ArrayList<>();
             getAdditionalProperties().forEach((property, value) -> {
                 if (value != null) {
-                    // value should be as-is
-                    props.put(property, value);
+                    if (sslContextParameters != null
+                            && (property.startsWith("ssl.")
+                                    || CamelSslEngineFactory.SSL_CONTEXT_CONFIG.equals(property))) {
+                        ignoredSslProperties.add(property);
+                    } else {
+                        // value should be as-is
+                        props.put(property, value);
+                    }
                 }
             });
+            if (!ignoredSslProperties.isEmpty()) {
+                synchronized (this) {
+                    if (!ignoredSslAdditionalPropertiesLogged) {
+                        ignoredSslAdditionalPropertiesLogged = true;
+                        ignoredSslProperties.sort(String::compareTo);
+                        LOG.warn(
+                                "Ignoring additionalProperties {} because sslContextParameters configures the complete TLS engine",
+                                ignoredSslProperties);
+                    }
+                }
+            }
             // the Azure serde needs its flags as Boolean, also when given as a String in additionalProperties
             KafkaSchemaRegistry.applyBooleanFlags(props, resolveSchemaRegistryVendor());
         }
@@ -592,14 +721,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
         return securityProtocol;
     }
 
-    /**
-     * Adds the SSL option, unless the option is its default value and the value has already been configured from the
-     * sslContextParameters (which are applied before the SSL endpoint options).
-     */
-    private void addSslOption(Properties props, String key, String value, String defaultValue, boolean upperCase) {
-        if (sslContextParameters != null && Objects.equals(value, defaultValue) && props.containsKey(key)) {
-            return;
-        }
+    /** Adds an SSL option to the Kafka client properties. */
+    private void addSslOption(Properties props, String key, String value, boolean upperCase) {
         if (upperCase) {
             addUpperCasePropertyIfNotEmpty(props, key, value);
         } else {
@@ -607,9 +730,23 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
         }
     }
 
+    private static boolean isSsl(String securityProtocol) {
+        return SecurityProtocol.SSL.name().equals(securityProtocol)
+                || SecurityProtocol.SASL_SSL.name().equals(securityProtocol);
+    }
+
     private static boolean isSasl(String securityProtocol) {
-        return securityProtocol.equals(SecurityProtocol.SASL_PLAINTEXT.name())
-                || securityProtocol.equals(SecurityProtocol.SASL_SSL.name());
+        return SecurityProtocol.SASL_PLAINTEXT.name().equals(securityProtocol)
+                || SecurityProtocol.SASL_SSL.name().equals(securityProtocol);
+    }
+
+    private void applySslEndpointIdentificationAlgorithm(Properties props) {
+        String algo = getSslEndpointAlgorithm();
+        if (algo != null && !algo.equals("none") && !algo.equals("false")) {
+            addPropertyIfNotNull(props, SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, algo);
+        } else {
+            props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
+        }
     }
 
     private void applySslConfigurationFromOptions(Properties props, String protocol) {
@@ -620,77 +757,14 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
             addPropertyIfNotEmpty(props, SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, getSslTruststoreLocation());
             addPropertyIfNotEmpty(props, SslConfigs.SSL_TRUSTSTORE_PASSWORD_CONFIG, getSslTruststorePassword());
             addPropertyIfNotEmpty(props, SslConfigs.SSL_CIPHER_SUITES_CONFIG, getSslCipherSuites());
-            String algo = getSslEndpointAlgorithm();
-            if (algo != null && !algo.equals("none") && !algo.equals("false")) {
-                addPropertyIfNotNull(props, SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, algo);
-            } else {
-                props.put(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG, "");
-            }
-            addSslOption(props, SslConfigs.SSL_KEYMANAGER_ALGORITHM_CONFIG, getSslKeymanagerAlgorithm(), "SunX509", false);
-            addSslOption(props, SslConfigs.SSL_TRUSTMANAGER_ALGORITHM_CONFIG, getSslTrustmanagerAlgorithm(), "PKIX", false);
-            addSslOption(props, SslConfigs.SSL_ENABLED_PROTOCOLS_CONFIG, getSslEnabledProtocols(),
-                    SslConfigs.DEFAULT_SSL_ENABLED_PROTOCOLS, false);
-            addSslOption(props, SslConfigs.SSL_KEYSTORE_TYPE_CONFIG, getSslKeystoreType(), SslConfigs.DEFAULT_SSL_KEYSTORE_TYPE,
-                    true);
-            addSslOption(props, SslConfigs.SSL_PROTOCOL_CONFIG, getSslProtocol(), SslConfigs.DEFAULT_SSL_PROTOCOL, false);
+            applySslEndpointIdentificationAlgorithm(props);
+            addSslOption(props, SslConfigs.SSL_KEYMANAGER_ALGORITHM_CONFIG, getSslKeymanagerAlgorithm(), false);
+            addSslOption(props, SslConfigs.SSL_TRUSTMANAGER_ALGORITHM_CONFIG, getSslTrustmanagerAlgorithm(), false);
+            addSslOption(props, SslConfigs.SSL_ENABLED_PROTOCOLS_CONFIG, getSslEnabledProtocols(), false);
+            addSslOption(props, SslConfigs.SSL_KEYSTORE_TYPE_CONFIG, getSslKeystoreType(), true);
+            addSslOption(props, SslConfigs.SSL_PROTOCOL_CONFIG, getSslProtocol(), false);
             addPropertyIfNotEmpty(props, SslConfigs.SSL_PROVIDER_CONFIG, getSslProvider());
-            addSslOption(props, SslConfigs.SSL_TRUSTSTORE_TYPE_CONFIG, getSslTruststoreType(),
-                    SslConfigs.DEFAULT_SSL_TRUSTSTORE_TYPE, true);
-        }
-    }
-
-    /**
-     * Uses the standard camel {@link SSLContextParameters} object to fill the Kafka SSL properties
-     *
-     * @param props                Kafka properties
-     * @param sslContextParameters SSL configuration
-     */
-    private static void applySslConfigurationFromContext(Properties props, SSLContextParameters sslContextParameters) {
-        addPropertyIfNotNull(props, SslConfigs.SSL_PROTOCOL_CONFIG, sslContextParameters.getSecureSocketProtocol());
-        addPropertyIfNotNull(props, SslConfigs.SSL_PROVIDER_CONFIG, sslContextParameters.getProvider());
-
-        CipherSuitesParameters cipherSuites = sslContextParameters.getCipherSuites();
-        if (cipherSuites != null) {
-            addCommaSeparatedList(props, SslConfigs.SSL_CIPHER_SUITES_CONFIG, cipherSuites.getCipherSuite());
-        }
-
-        SecureSocketProtocolsParameters secureSocketProtocols = sslContextParameters.getSecureSocketProtocols();
-        if (secureSocketProtocols != null) {
-            addCommaSeparatedList(props, SslConfigs.SSL_ENABLED_PROTOCOLS_CONFIG,
-                    secureSocketProtocols.getSecureSocketProtocol());
-        }
-
-        KeyManagersParameters keyManagers = sslContextParameters.getKeyManagers();
-        if (keyManagers != null) {
-            addPropertyIfNotNull(props, SslConfigs.SSL_KEYMANAGER_ALGORITHM_CONFIG, keyManagers.getAlgorithm());
-            addPropertyIfNotNull(props, SslConfigs.SSL_KEY_PASSWORD_CONFIG, keyManagers.getKeyPassword());
-            KeyStoreParameters keyStore = keyManagers.getKeyStore();
-            if (keyStore != null) {
-                // kafka loads the resource itself and you cannot have a prefix
-                String location = keyStore.getResource();
-                if (ResourceHelper.hasScheme(location)) {
-                    location = StringHelper.after(location, ":");
-                }
-                addUpperCasePropertyIfNotEmpty(props, SslConfigs.SSL_KEYSTORE_TYPE_CONFIG, keyStore.getType());
-                addPropertyIfNotNull(props, SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG, location);
-                addPropertyIfNotNull(props, SslConfigs.SSL_KEYSTORE_PASSWORD_CONFIG, keyStore.getPassword());
-            }
-        }
-
-        TrustManagersParameters trustManagers = sslContextParameters.getTrustManagers();
-        if (trustManagers != null) {
-            addPropertyIfNotNull(props, SslConfigs.SSL_TRUSTMANAGER_ALGORITHM_CONFIG, trustManagers.getAlgorithm());
-            KeyStoreParameters keyStore = trustManagers.getKeyStore();
-            if (keyStore != null) {
-                // kafka loads the resource itself and you cannot have a prefix
-                String location = keyStore.getResource();
-                if (ResourceHelper.hasScheme(location)) {
-                    location = StringHelper.after(location, ":");
-                }
-                addPropertyIfNotNull(props, SslConfigs.SSL_TRUSTSTORE_TYPE_CONFIG, keyStore.getType());
-                addPropertyIfNotNull(props, SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG, location);
-                addPropertyIfNotEmpty(props, SslConfigs.SSL_TRUSTSTORE_PASSWORD_CONFIG, keyStore.getPassword());
-            }
+            addSslOption(props, SslConfigs.SSL_TRUSTSTORE_TYPE_CONFIG, getSslTruststoreType(), true);
         }
     }
 
@@ -948,7 +1022,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * Socket write buffer size
+     * The size of the TCP send buffer (SO_SNDBUF) to use when sending data. If the value is -1, the OS default will be
+     * used.
      */
     public void setSendBufferBytes(Integer sendBufferBytes) {
         this.sendBufferBytes = sendBufferBytes;
@@ -1006,8 +1081,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     /**
      * A list of rules for mapping from principal names to short names (typically operating system usernames). The rules
      * are evaluated in order, and the first rule that matches a principal name is used to map it to a short name. Any
-     * later rules in the list are ignored. By default, principal names of the form {username}/{hostname}@{REALM} are
-     * mapped to {username}. For more details on the format, please see the Security Authorization and ACLs
+     * later rules in the list are ignored. By default, principal names made of a username, a hostname and a Kerberos
+     * realm are mapped to the username. For more details on the format, please see the Security Authorization and ACLs
      * documentation (at the Apache Kafka project website).
      *
      * Multiple values can be separated by comma
@@ -1070,10 +1145,10 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * The list of protocols enabled for SSL connections. The default is TLSv1.2,TLSv1.3 when running with Java 11 or
-     * newer, TLSv1.2 otherwise. With the default value for Java 11, clients and servers will prefer TLSv1.3 if both
-     * support it and fallback to TLSv1.2 otherwise (assuming both support at least TLSv1.2). This default should be
-     * fine for most cases. Also see the config documentation for SslProtocol.
+     * The list of protocols enabled for SSL connections. The default is TLSv1.2,TLSv1.3. This means that clients and
+     * servers will prefer TLSv1.3 if both support it and fallback to TLSv1.2 otherwise (assuming both support at least
+     * TLSv1.2). This default should be fine for most use cases. Also see the documentation of sslProtocol to understand
+     * how it can impact the TLS version negotiation behavior.
      */
     public void setSslEnabledProtocols(String sslEnabledProtocols) {
         this.sslEnabledProtocols = sslEnabledProtocols;
@@ -1084,7 +1159,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * The file format of the key store file. This is optional for the client. The default value is JKS
+     * The file format of the key store file. This is optional for the client. The supported values are JKS, PKCS12 and
+     * PEM.
      */
     public void setSslKeystoreType(String sslKeystoreType) {
         this.sslKeystoreType = sslKeystoreType;
@@ -1095,12 +1171,11 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * The SSL protocol used to generate the SSLContext. The default is TLSv1.3 when running with Java 11 or newer,
-     * TLSv1.2 otherwise. This value should be fine for most use cases. Allowed values in recent JVMs are TLSv1.2 and
-     * TLSv1.3. TLS, TLSv1.1, SSL, SSLv2 and SSLv3 may be supported in older JVMs, but their usage is discouraged due to
-     * known security vulnerabilities. With the default value for this config and sslEnabledProtocols, clients will
-     * downgrade to TLSv1.2 if the server does not support TLSv1.3. If this config is set to TLSv1.2, clients will not
-     * use TLSv1.3 even if it is one of the values in sslEnabledProtocols and the server only supports TLSv1.3.
+     * The SSL protocol used to generate the SSLContext. The default is TLSv1.3, which should be fine for most use
+     * cases. A typical alternative to the default is TLSv1.2. Allowed values for this config are dependent on the JVM.
+     * Clients using the defaults for this config and sslEnabledProtocols will downgrade to TLSv1.2 if the server does
+     * not support TLSv1.3. If this config is set to TLSv1.2, however, clients will not use TLSv1.3 even if it is one of
+     * the values in sslEnabledProtocols and the server only supports TLSv1.3.
      */
     public void setSslProtocol(String sslProtocol) {
         this.sslProtocol = sslProtocol;
@@ -1123,7 +1198,7 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * The file format of the trust store file. The default value is JKS.
+     * The file format of the trust store file. The supported values are JKS, PKCS12 and PEM.
      */
     public void setSslTruststoreType(String sslTruststoreType) {
         this.sslTruststoreType = sslTruststoreType;
@@ -1281,11 +1356,10 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * SSL configuration using a Camel {@link SSLContextParameters} object. If configured, it's applied before the other
-     * SSL endpoint parameters.
-     *
-     * NOTE: Kafka only supports loading keystore from file locations, so prefix the location with file: in the
-     * KeyStoreParameters.resource option.
+     * SSL configuration using a Camel {@link SSLContextParameters} object. When configured, Camel uses its own SSL
+     * engine factory and the SSL context from these parameters for Kafka TLS connections. This takes precedence over
+     * the Kafka SSL endpoint options and `ssl.*` additional properties. The sslEndpointAlgorithm option still controls
+     * broker hostname verification.
      */
     public void setSslContextParameters(SSLContextParameters sslContextParameters) {
         this.sslContextParameters = sslContextParameters;
@@ -1366,7 +1440,8 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * The size of the TCP receive buffer (SO_RCVBUF) to use when reading data.
+     * The size of the TCP receive buffer (SO_RCVBUF) to use when reading data. If the value is -1, the OS default will
+     * be used.
      */
     public void setReceiveBufferBytes(Integer receiveBufferBytes) {
         this.receiveBufferBytes = receiveBufferBytes;
@@ -1389,9 +1464,9 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * A list of classes to use as metrics reporters. Implementing the MetricReporter interface allows plugging in
-     * classes that will be notified of new metric creation. The JmxReporter is always included to register JMX
-     * statistics.
+     * A list of classes to use as metrics reporters. Implementing the org.apache.kafka.common.metrics.MetricsReporter
+     * interface allows plugging in classes that will be notified of new metric creation. When custom reporters are set
+     * and org.apache.kafka.common.metrics.JmxReporter is needed, it has to be explicitly added to the list.
      */
     public void setMetricReporters(String metricReporters) {
         this.metricReporters = metricReporters;
@@ -1424,8 +1499,10 @@ public abstract class KafkaClientConfiguration implements Cloneable, HeaderFilte
     }
 
     /**
-     * The amount of time to wait before attempting to reconnect to a given host. This avoids repeatedly connecting to a
-     * host in a tight loop. This backoff applies to all requests sent by the consumer to the broker.
+     * The base amount of time to wait before attempting to reconnect to a given host. This avoids repeatedly connecting
+     * to a host in a tight loop. This backoff applies to all connection attempts by the client to a broker. This value
+     * is the initial backoff value and will increase exponentially for each consecutive connection failure, up to the
+     * reconnectBackoffMaxMs value.
      */
     public void setReconnectBackoffMs(Integer reconnectBackoffMs) {
         this.reconnectBackoffMs = reconnectBackoffMs;

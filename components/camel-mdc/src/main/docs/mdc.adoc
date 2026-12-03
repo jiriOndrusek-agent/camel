@@ -2,7 +2,7 @@
 :doctitle: MDC Logging
 :shortname: mdc
 :artifactid: camel-mdc
-:description: Logging MDC (Mapped Diagnostic Context) Service
+:description: Put the exchange, message, route, context and correlation ids, and chosen headers and exchange properties, into the logging MDC (Mapped Diagnostic Context) while Camel processes an exchange
 :since: 4.15
 :supportlevel: Preview
 :tabs-sync-option:
@@ -43,7 +43,7 @@ Depending on the logging technology used, you can now include the MDC parameters
 
 [source,text]
 ----
-... [%X{camel.contextId}, %X{camel.routeId}, %X{camel.exchangeId}, %X{camel.messageId}, %X{customHead}, %X{customProp}]
+... [%X{camel.contextId}, %X{camel.routeId}, %X{camel.exchangeId}, %X{camel.messageId}, %X{myCustomMDCKey}]
 ----
 
 During the execution you can verify the output of the log to see the traces appended to your logger.

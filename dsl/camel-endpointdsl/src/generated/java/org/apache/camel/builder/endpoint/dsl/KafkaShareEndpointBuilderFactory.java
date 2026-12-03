@@ -50,7 +50,7 @@ public interface KafkaShareEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -74,7 +74,7 @@ public interface KafkaShareEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -226,9 +226,11 @@ public interface KafkaShareEndpointBuilderFactory {
         }
         /**
          * A list of classes to use as metrics reporters. Implementing the
-         * MetricReporter interface allows plugging in classes that will be
-         * notified of new metric creation. The JmxReporter is always included
-         * to register JMX statistics.
+         * org.apache.kafka.common.metrics.MetricsReporter interface allows
+         * plugging in classes that will be notified of new metric creation.
+         * When custom reporters are set and
+         * org.apache.kafka.common.metrics.JmxReporter is needed, it has to be
+         * explicitly added to the list.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -305,7 +307,7 @@ public interface KafkaShareEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -321,7 +323,7 @@ public interface KafkaShareEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -376,10 +378,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -394,10 +398,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -501,7 +507,8 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -516,7 +523,8 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -597,11 +605,13 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * How the acknowledgements of a poll are committed to the broker. SYNC
-         * commits them after the records of the poll are processed, and waits
-         * for the result, so a failure to commit is reported to the exception
-         * handler. ASYNC commits them without waiting, and a failure to commit
-         * is logged.
+         * How the acknowledgements of the records of a poll are committed to
+         * the broker, once all the records of the poll are processed. SYNC
+         * waits for the result, up to commitTimeoutMs, and a failure to commit
+         * is reported to the exception handler of the consumer. ASYNC does not
+         * wait, and a failure to commit is logged as a WARN. The broker
+         * delivers the records again when their acknowledgements are not
+         * committed.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.share.KafkaShareCommitMode</code> type.
@@ -617,11 +627,13 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * How the acknowledgements of a poll are committed to the broker. SYNC
-         * commits them after the records of the poll are processed, and waits
-         * for the result, so a failure to commit is reported to the exception
-         * handler. ASYNC commits them without waiting, and a failure to commit
-         * is logged.
+         * How the acknowledgements of the records of a poll are committed to
+         * the broker, once all the records of the poll are processed. SYNC
+         * waits for the result, up to commitTimeoutMs, and a failure to commit
+         * is reported to the exception handler of the consumer. ASYNC does not
+         * wait, and a failure to commit is logged as a WARN. The broker
+         * delivers the records again when their acknowledgements are not
+         * committed.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.share.KafkaShareCommitMode</code> type.
@@ -669,10 +681,11 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The configuration controls the maximum amount of time the client will
-         * wait for the response of a request. If the response is not received
-         * before the timeout elapses, the client will resend the request if
-         * necessary or fail the request if retries are exhausted.
+         * The maximum time in milliseconds that the share consumer waits for
+         * the response of a request to the broker (request.timeout.ms). When no
+         * response arrives in time, the client sends the request again or fails
+         * it. It is also the timeout to set the shareAutoOffsetReset group
+         * configuration with the Admin client.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -687,10 +700,11 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The configuration controls the maximum amount of time the client will
-         * wait for the response of a request. If the response is not received
-         * before the timeout elapses, the client will resend the request if
-         * necessary or fail the request if retries are exhausted.
+         * The maximum time in milliseconds that the share consumer waits for
+         * the response of a request to the broker (request.timeout.ms). When no
+         * response arrives in time, the client sends the request again or fails
+         * it. It is also the timeout to set the shareAutoOffsetReset group
+         * configuration with the Admin client.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -706,11 +720,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The number of consumers that connect to the Kafka server. Each
-         * consumer runs on its own thread and receives records, as the records
-         * of a partition are shared by all the consumers of a share group.
-         * Unlike a consumer group, the number of consumers is not limited by
-         * the number of partitions.
+         * The number of share consumers (KafkaShareConsumer of the Kafka
+         * client) that the endpoint creates, each on its own thread. They all
+         * join the share group, and the broker shares the records of every
+         * partition among the consumers of the group, so unlike a consumer
+         * group, consumers beyond the number of partitions also receive
+         * records.
          * 
          * The option is a: <code>int</code> type.
          * 
@@ -725,11 +740,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The number of consumers that connect to the Kafka server. Each
-         * consumer runs on its own thread and receives records, as the records
-         * of a partition are shared by all the consumers of a share group.
-         * Unlike a consumer group, the number of consumers is not limited by
-         * the number of partitions.
+         * The number of share consumers (KafkaShareConsumer of the Kafka
+         * client) that the endpoint creates, each on its own thread. They all
+         * join the share group, and the broker shares the records of every
+         * partition among the consumers of the group, so unlike a consumer
+         * group, consumers beyond the number of partitions also receive
+         * records.
          * 
          * The option will be converted to a <code>int</code> type.
          * 
@@ -818,9 +834,9 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of time the server will block before answering the
-         * fetch request if there isn't enough data to immediately satisfy
-         * fetch.min.bytes.
+         * The maximum time in milliseconds that the broker waits before
+         * answering a fetch request when it does not have the fetchMinBytes
+         * amount of data yet (fetch.max.wait.ms).
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -835,9 +851,9 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of time the server will block before answering the
-         * fetch request if there isn't enough data to immediately satisfy
-         * fetch.min.bytes.
+         * The maximum time in milliseconds that the broker waits before
+         * answering a fetch request when it does not have the fetchMinBytes
+         * amount of data yet (fetch.max.wait.ms).
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -918,7 +934,11 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of data per-partition the server will return.
+         * The maximum amount of data per partition that the broker returns
+         * (max.partition.fetch.bytes). The share consumer of the Kafka client
+         * in use (4.4) reads this setting but does not send it in its fetch
+         * requests, so a fetch is limited by fetchMaxBytes and maxPollRecords
+         * only.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -933,7 +953,11 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of data per-partition the server will return.
+         * The maximum amount of data per partition that the broker returns
+         * (max.partition.fetch.bytes). The share consumer of the Kafka client
+         * in use (4.4) reads this setting but does not send it in its fetch
+         * requests, so a fetch is limited by fetchMaxBytes and maxPollRecords
+         * only.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -984,10 +1008,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * How to acknowledge a record whose exchange failed or was rolled back.
-         * RELEASE makes the record available again, to this or another
-         * consumer, until the broker delivery count limit is reached. REJECT
-         * discards the record. ACCEPT marks the record as consumed.
+         * How to acknowledge a record whose exchange failed or was rolled back,
+         * unless the route set the CamelKafkaShareAcknowledge header. RELEASE
+         * makes the record available again, to this or another consumer of the
+         * share group, until the delivery count limit of the share group is
+         * reached. REJECT discards the record. ACCEPT marks the record as
+         * consumed.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.share.KafkaShareAcknowledgeType</code> type.
@@ -1003,10 +1029,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * How to acknowledge a record whose exchange failed or was rolled back.
-         * RELEASE makes the record available again, to this or another
-         * consumer, until the broker delivery count limit is reached. REJECT
-         * discards the record. ACCEPT marks the record as consumed.
+         * How to acknowledge a record whose exchange failed or was rolled back,
+         * unless the route set the CamelKafkaShareAcknowledge header. RELEASE
+         * makes the record available again, to this or another consumer of the
+         * share group, until the delivery count limit of the share group is
+         * reached. REJECT discards the record. ACCEPT marks the record as
+         * consumed.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.share.KafkaShareAcknowledgeType</code> type.
@@ -1022,14 +1050,15 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * What to do if the share consumer throws an exception while polling
-         * for new records. DISCARD and RETRY log the exception and poll again:
-         * unlike the kafka component, there is no record to skip or to retry,
-         * as the poll itself failed, and the records that fail in the route are
-         * handled with onFailure. ERROR_HANDLER lets the exception handler of
-         * the consumer handle the exception, and polls again. RECONNECT closes
-         * the share consumer and creates a new one. STOP stops consuming. An
-         * authentication or authorization failure always stops consuming.
+         * What to do when the poll() of the share consumer throws an exception.
+         * DISCARD and RETRY log the exception and poll again: unlike the kafka
+         * component, there is no record to skip or to retry, as the poll itself
+         * failed, and the records that fail in the route are acknowledged with
+         * onFailure. ERROR_HANDLER logs the exception, passes it to the error
+         * handler of the route, and polls again. RECONNECT closes the share
+         * consumer and creates a new one. STOP stops the consumer thread. An
+         * authentication or authorization failure always stops the consumer
+         * thread.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.PollOnError</code> type.
@@ -1045,14 +1074,15 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * What to do if the share consumer throws an exception while polling
-         * for new records. DISCARD and RETRY log the exception and poll again:
-         * unlike the kafka component, there is no record to skip or to retry,
-         * as the poll itself failed, and the records that fail in the route are
-         * handled with onFailure. ERROR_HANDLER lets the exception handler of
-         * the consumer handle the exception, and polls again. RECONNECT closes
-         * the share consumer and creates a new one. STOP stops consuming. An
-         * authentication or authorization failure always stops consuming.
+         * What to do when the poll() of the share consumer throws an exception.
+         * DISCARD and RETRY log the exception and poll again: unlike the kafka
+         * component, there is no record to skip or to retry, as the poll itself
+         * failed, and the records that fail in the route are acknowledged with
+         * onFailure. ERROR_HANDLER logs the exception, passes it to the error
+         * handler of the route, and polls again. RECONNECT closes the share
+         * consumer and creates a new one. STOP stops the consumer thread. An
+         * authentication or authorization failure always stops the consumer
+         * thread.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.PollOnError</code> type.
@@ -1068,7 +1098,9 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The timeout used when polling the share consumer.
+         * The maximum time that a poll() of the share consumer waits for
+         * records. The poll returns at once when records are available, and
+         * returns no records when the time is up.
          * 
          * The option is a: <code>java.lang.Long</code> type.
          * 
@@ -1083,7 +1115,9 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The timeout used when polling the share consumer.
+         * The maximum time that a poll() of the share consumer waits for
+         * records. The poll returns at once when records are available, and
+         * returns no records when the time is up.
          * 
          * The option will be converted to a <code>java.lang.Long</code> type.
          * 
@@ -1135,6 +1169,31 @@ public interface KafkaShareEndpointBuilderFactory {
          */
         default KafkaShareEndpointBuilder preValidateHostAndPort(String preValidateHostAndPort) {
             doSetProperty("preValidateHostAndPort", preValidateHostAndPort);
+            return this;
+        }
+        /**
+         * Sets the group configuration share.auto.offset.reset of the share
+         * group when the consumer starts, through the Kafka Admin client:
+         * earliest, latest, or by_duration: followed by an ISO-8601 duration
+         * (such as by_duration:PT1H). It decides where a share-partition starts
+         * when the group first consumes it, so earliest lets a new share group
+         * read the records already in the topic (a new share group starts at
+         * the latest records). It is a setting of the group, so it applies to
+         * all the consumers of the group, and it does not move a
+         * share-partition that the group already consumes. The principal of the
+         * consumer needs the ALTER_CONFIGS permission on the group, and the
+         * consumer fails to start when the configuration cannot be set. When
+         * not set, the group configuration is left as it is.
+         * 
+         * The option is a: <code>java.lang.String</code> type.
+         * 
+         * Group: consumer
+         * 
+         * @param shareAutoOffsetReset the value to set
+         * @return the dsl builder
+         */
+        default KafkaShareEndpointBuilder shareAutoOffsetReset(String shareAutoOffsetReset) {
+            doSetProperty("shareAutoOffsetReset", shareAutoOffsetReset);
             return this;
         }
         /**
@@ -1325,10 +1384,11 @@ public interface KafkaShareEndpointBuilderFactory {
          * (typically operating system usernames). The rules are evaluated in
          * order, and the first rule that matches a principal name is used to
          * map it to a short name. Any later rules in the list are ignored. By
-         * default, principal names of the form {username}/{hostname}{REALM} are
-         * mapped to {username}. For more details on the format, please see the
-         * Security Authorization and ACLs documentation (at the Apache Kafka
-         * project website). Multiple values can be separated by comma.
+         * default, principal names made of a username, a hostname and a
+         * Kerberos realm are mapped to the username. For more details on the
+         * format, please see the Security Authorization and ACLs documentation
+         * (at the Apache Kafka project website). Multiple values can be
+         * separated by comma.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -1714,11 +1774,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option is a:
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -1733,11 +1794,12 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -1753,15 +1815,15 @@ public interface KafkaShareEndpointBuilderFactory {
         }
         /**
          * The list of protocols enabled for SSL connections. The default is
-         * TLSv1.2,TLSv1.3 when running with Java 11 or newer, TLSv1.2
-         * otherwise. With the default value for Java 11, clients and servers
-         * will prefer TLSv1.3 if both support it and fallback to TLSv1.2
-         * otherwise (assuming both support at least TLSv1.2). This default
-         * should be fine for most cases. Also see the config documentation for
-         * SslProtocol.
+         * TLSv1.2,TLSv1.3. This means that clients and servers will prefer
+         * TLSv1.3 if both support it and fallback to TLSv1.2 otherwise
+         * (assuming both support at least TLSv1.2). This default should be fine
+         * for most use cases. Also see the documentation of sslProtocol to
+         * understand how it can impact the TLS version negotiation behavior.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.2,TLSv1.3
          * Group: security
          * 
          * @param sslEnabledProtocols the value to set
@@ -1854,7 +1916,7 @@ public interface KafkaShareEndpointBuilderFactory {
         }
         /**
          * The file format of the key store file. This is optional for the
-         * client. The default value is JKS.
+         * client. The supported values are JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -1870,18 +1932,17 @@ public interface KafkaShareEndpointBuilderFactory {
         }
         /**
          * The SSL protocol used to generate the SSLContext. The default is
-         * TLSv1.3 when running with Java 11 or newer, TLSv1.2 otherwise. This
-         * value should be fine for most use cases. Allowed values in recent
-         * JVMs are TLSv1.2 and TLSv1.3. TLS, TLSv1.1, SSL, SSLv2 and SSLv3 may
-         * be supported in older JVMs, but their usage is discouraged due to
-         * known security vulnerabilities. With the default value for this
-         * config and sslEnabledProtocols, clients will downgrade to TLSv1.2 if
-         * the server does not support TLSv1.3. If this config is set to
-         * TLSv1.2, clients will not use TLSv1.3 even if it is one of the values
-         * in sslEnabledProtocols and the server only supports TLSv1.3.
+         * TLSv1.3, which should be fine for most use cases. A typical
+         * alternative to the default is TLSv1.2. Allowed values for this config
+         * are dependent on the JVM. Clients using the defaults for this config
+         * and sslEnabledProtocols will downgrade to TLSv1.2 if the server does
+         * not support TLSv1.3. If this config is set to TLSv1.2, however,
+         * clients will not use TLSv1.3 even if it is one of the values in
+         * sslEnabledProtocols and the server only supports TLSv1.3.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.3
          * Group: security
          * 
          * @param sslProtocol the value to set
@@ -1955,7 +2016,8 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * The file format of the trust store file. The default value is JKS.
+         * The file format of the trust store file. The supported values are
+         * JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -2117,10 +2179,10 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaShareConsumer instances. This
-         * allows configuring a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * A custom factory that creates the Kafka ShareConsumer of each
+         * consumer thread, and the Admin client that sets the
+         * shareAutoOffsetReset group configuration, for example to create
+         * clients with logic that extends the Kafka clients.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.share.KafkaShareClientFactory</code> type.
@@ -2135,10 +2197,10 @@ public interface KafkaShareEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaShareConsumer instances. This
-         * allows configuring a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * A custom factory that creates the Kafka ShareConsumer of each
+         * consumer thread, and the Admin client that sets the
+         * shareAutoOffsetReset group configuration, for example to create
+         * clients with logic that extends the Kafka clients.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.share.KafkaShareClientFactory</code> type.
@@ -2262,7 +2324,8 @@ public interface KafkaShareEndpointBuilderFactory {
             return "CamelKafkaOffset";
         }
         /**
-         * The key of the message if configured.
+         * The key of the record. The header is not set when the record has no
+         * key.
          * 
          * The option is a: {@code Object} type.
          * 
@@ -2274,7 +2337,8 @@ public interface KafkaShareEndpointBuilderFactory {
             return "CamelKafkaKey";
         }
         /**
-         * The timestamp of the message.
+         * The timestamp of the record, in milliseconds since the epoch: the
+         * create time or the log append time, as configured on the topic.
          * 
          * The option is a: {@code Long} type.
          * 
@@ -2286,7 +2350,9 @@ public interface KafkaShareEndpointBuilderFactory {
             return "CamelKafkaTimestamp";
         }
         /**
-         * The record headers.
+         * The headers of the record, as the Kafka Headers object. The headers
+         * are also mapped one by one to message headers, through the
+         * headerFilterStrategy and the headerDeserializer.
          * 
          * The option is a: {@code org.apache.kafka.common.header.Headers} type.
          * 
@@ -2298,8 +2364,8 @@ public interface KafkaShareEndpointBuilderFactory {
             return "CamelKafkaHeaders";
         }
         /**
-         * How many times the record has been delivered, this delivery included.
-         * The header is not set when the broker does not count the deliveries.
+         * How many times the share group has delivered the record, this
+         * delivery included (1 on the first delivery).
          * 
          * The option is a: {@code Short} type.
          * 
@@ -2311,9 +2377,10 @@ public interface KafkaShareEndpointBuilderFactory {
             return "CamelKafkaShareDeliveryCount";
         }
         /**
-         * How to acknowledge the record (ACCEPT, RELEASE or REJECT), instead of
-         * deriving it from the outcome of the exchange. Set it in the route,
-         * for example to REJECT a record that was delivered too many times.
+         * How to acknowledge the record (ACCEPT, RELEASE or REJECT, in any
+         * case), instead of deriving it from the outcome of the exchange. Set
+         * it in the route, for example to REJECT a record that was delivered
+         * too many times. An invalid value is ignored with a WARN log.
          * 
          * The option is a: {@code String} type.
          * 

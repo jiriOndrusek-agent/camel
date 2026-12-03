@@ -25,11 +25,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
-
-import org.w3c.dom.Document;
 
 import org.apache.camel.CamelContext;
 import org.apache.camel.ExtendedCamelContext;
@@ -49,6 +46,7 @@ import org.apache.camel.main.download.DependencyDownloadFactoryFinderResolver;
 import org.apache.camel.main.download.DependencyDownloaderClassLoader;
 import org.apache.camel.main.download.DependencyDownloaderClassResolver;
 import org.apache.camel.main.download.DependencyDownloaderComponentResolver;
+import org.apache.camel.main.download.DependencyDownloaderCxf;
 import org.apache.camel.main.download.DependencyDownloaderDataFormatResolver;
 import org.apache.camel.main.download.DependencyDownloaderKamelet;
 import org.apache.camel.main.download.DependencyDownloaderLanguageResolver;
@@ -87,8 +85,6 @@ import org.apache.camel.main.stub.StubEipReifier;
 import org.apache.camel.main.util.ClipboardReloadStrategy;
 import org.apache.camel.main.util.ExtraClassesClassLoader;
 import org.apache.camel.main.util.ExtraFilesClassLoader;
-import org.apache.camel.main.xml.blueprint.BlueprintXmlBeansHandler;
-import org.apache.camel.main.xml.spring.SpringXmlBeansHandler;
 import org.apache.camel.model.OnExceptionDefinition;
 import org.apache.camel.reifier.OnExceptionReifier;
 import org.apache.camel.reifier.ProcessorReifier;
@@ -145,9 +141,6 @@ public class KameletMain extends MainCommandLineSupport {
     private boolean silent;
     private DownloadListener downloadListener;
     private DependencyDownloaderClassLoader classLoader;
-
-    private final SpringXmlBeansHandler springXmlBeansHandler = new SpringXmlBeansHandler();
-    private final BlueprintXmlBeansHandler blueprintXmlBeansHandler = new BlueprintXmlBeansHandler();
 
     /**
      * Deprecated constructor - to tightly bound to Camel CLI. Do not use.
@@ -461,8 +454,6 @@ public class KameletMain extends MainCommandLineSupport {
         if (getCamelContext() != null) {
             getCamelContext().stop();
         }
-        springXmlBeansHandler.stop();
-        blueprintXmlBeansHandler.stop();
     }
 
     @Override
@@ -539,7 +530,6 @@ public class KameletMain extends MainCommandLineSupport {
             this.stubPattern = "*";
             // turn off inlining routes
             configure().rest().withInlineRoutes(false);
-            blueprintXmlBeansHandler.setTransform(true);
             // stub EIPs
             StubEipReifier.registerStubEipReifiers(answer);
         }
@@ -769,6 +759,8 @@ public class KameletMain extends MainCommandLineSupport {
             Object kameletsVersion = getInitialProperties().get(getInstanceType() + ".kameletsVersion");
             answer.addService(new DependencyDownloaderKamelet(
                     answer, kameletsVersion != null ? kameletsVersion.toString() : null));
+            // a cxf consumer is served on the platform-http server
+            answer.addService(new DependencyDownloaderCxf(answer, silent));
             answer.addService(new DependencyDownloaderPropertiesComponent(answer, knownDeps, silent));
 
             // reloader
@@ -901,6 +893,10 @@ public class KameletMain extends MainCommandLineSupport {
         camelContext.setApplicationContextClassLoader(cl);
         if ("true".equals(getInitialProperties().get(getInstanceType() + ".mcp"))) {
             applyMcpManagementHost(camelContext);
+        }
+        // not while exporting, transforming or resolving dependencies, which run no HTTP server
+        if (!silent && !"true".equals(getInitialProperties().get(getInstanceType() + ".export"))) {
+            applyMcpHttpServer(camelContext);
         }
         // auto configure camel afterwards
         super.autoconfigure(camelContext);
@@ -1063,37 +1059,6 @@ public class KameletMain extends MainCommandLineSupport {
         return infos.stream();
     }
 
-    @Override
-    protected void preProcessCamelRegistry(CamelContext camelContext, MainConfigurationProperties config) {
-        final Map<String, Document> springXmls = new TreeMap<>();
-        final Map<String, Document> blueprintXmls = new TreeMap<>();
-
-        Map<String, Document> xmlDocs = registry.findByTypeWithName(Document.class);
-        if (xmlDocs != null) {
-            xmlDocs.forEach((id, doc) -> {
-                if (id.startsWith("camel-xml-io-dsl-spring-xml:")) {
-                    springXmls.put(id, doc);
-                } else if (id.startsWith("camel-xml-io-dsl-blueprint-xml:")) {
-                    blueprintXmls.put(id, doc);
-                }
-            });
-        }
-        if (!springXmls.isEmpty()) {
-            // camel-kamelet-main has access to Spring libraries, so we can grab XML documents representing
-            // actual Spring Beans and read them using Spring's BeanFactory to populate Camel registry
-            springXmlBeansHandler.processSpringBeans(camelContext, config, springXmls);
-        }
-        if (!blueprintXmls.isEmpty()) {
-            blueprintXmlBeansHandler.processBlueprintBeans(camelContext, config, blueprintXmls);
-        }
-    }
-
-    @Override
-    protected void postProcessCamelRegistry(CamelContext camelContext, MainConfigurationProperties config) {
-        springXmlBeansHandler.createAndRegisterBeans(camelContext);
-        blueprintXmlBeansHandler.createAndRegisterBeans(camelContext);
-    }
-
     private boolean isConfigured(String key) {
         if (getOverrideProperties() != null) {
             String value = getOverrideProperties().getProperty(key);
@@ -1137,6 +1102,39 @@ public class KameletMain extends MainCommandLineSupport {
             }
         }
         configure().httpManagementServer().withHost("127.0.0.1");
+    }
+
+    /**
+     * camel.server.mcp-enabled serves the ai-tool, ai-resource and ai-prompt routes over MCP on the HTTP server, so it
+     * turns the HTTP server on when camel.server.enabled is not configured. Decided before the auto configuration, when
+     * every property source (application.properties, --prop, JVM system properties, environment variables) can be
+     * resolved, so the CLI does not have to decide it up front: camel-platform-http-main and camel-mcp-server are then
+     * downloaded on demand (CAMEL-27404). Not for MCP over stdio, which needs no HTTP server, and not when
+     * camel.server.enabled is configured, such as camel.server.enabled=false.
+     */
+    void applyMcpHttpServer(CamelContext camelContext) {
+        HttpServerConfigurationProperties server = configure().httpServer();
+        boolean mcpEnabled = resolveServerProperty(camelContext, "mcp-enabled", "mcpEnabled")
+                .map(v -> "true".equalsIgnoreCase(v.trim()))
+                .orElse(server.isMcpEnabled());
+        if (!mcpEnabled) {
+            return;
+        }
+        String transport
+                = resolveServerProperty(camelContext, "mcp-transport", "mcpTransport").orElse(server.getMcpTransport());
+        if (transport != null && "stdio".equalsIgnoreCase(transport.trim())) {
+            return;
+        }
+        if (camelContext.getPropertiesComponent().resolveProperty("camel.server.enabled").isPresent()) {
+            return;
+        }
+        server.setEnabled(true);
+    }
+
+    private static Optional<String> resolveServerProperty(CamelContext camelContext, String dashed, String camelCase) {
+        var pc = camelContext.getPropertiesComponent();
+        Optional<String> answer = pc.resolveProperty("camel.server." + dashed);
+        return answer.isPresent() ? answer : pc.resolveProperty("camel.server." + camelCase);
     }
 
     private static String getPid() {

@@ -112,7 +112,7 @@ class PQCDataFormatConcurrencyTest extends CamelTestSupport {
         InterleavingProbe probe = new InterleavingProbe();
         PQCDataFormat dataFormat = startedDataFormat(keyPair, ProbedKeyGenerator.wrap(
                 KeyGenerator.getInstance(PQCKeyEncapsulationAlgorithms.MLKEM.getAlgorithm(),
-                        PQCKeyEncapsulationAlgorithms.MLKEM.getBcProvider()),
+                        PQCKeyEncapsulationAlgorithms.MLKEM.getBcProvider("KeyGenerator")),
                 probe));
 
         probe.holdNextResult();
@@ -138,7 +138,7 @@ class PQCDataFormatConcurrencyTest extends CamelTestSupport {
 
     private static KeyPair newKeyPair() throws Exception {
         KeyPairGenerator kpg = KeyPairGenerator.getInstance(PQCKeyEncapsulationAlgorithms.MLKEM.getAlgorithm(),
-                PQCKeyEncapsulationAlgorithms.MLKEM.getBcProvider());
+                PQCKeyEncapsulationAlgorithms.MLKEM.getBcProvider("KeyPairGenerator"));
         kpg.initialize(MLKEMParameterSpec.ml_kem_512, new SecureRandom());
         return kpg.generateKeyPair();
     }
@@ -163,6 +163,11 @@ class PQCDataFormatConcurrencyTest extends CamelTestSupport {
 
     private static byte[] encapsulationOf(byte[] message) {
         ByteBuffer buffer = ByteBuffer.wrap(message);
+        // Skip the 8-byte v2 header: [magic0][magic1][version][format][kemAlgId(2B)][symAlgId(2B)]
+        if (buffer.remaining() >= 2 && buffer.get(0) == PQCDataFormat.MAGIC_BYTE_0
+                && buffer.get(1) == PQCDataFormat.MAGIC_BYTE_1) {
+            buffer.position(PQCDataFormat.HEADER_LENGTH);
+        }
         byte[] encapsulation = new byte[buffer.getInt()];
         buffer.get(encapsulation);
         return encapsulation;

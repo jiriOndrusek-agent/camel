@@ -39,18 +39,50 @@ This approach provides **defense-in-depth**: even if the symmetric algorithm is 
 
 == Wire Format
 
-The encrypted message produced by the PQC DataFormat is:
+Since Camel 4.24, the PQC DataFormat produces wire format v2 with an 8-byte self-describing header that includes algorithm identifiers.
+The header bytes are bound as AAD (additional authenticated data) to the AEAD cipher, so any modification to the header is detected by the authentication tag verification on decryption.
+
+**Wire format v2 (current):**
+
+[source,text]
+----
+[8 bytes: header] [4 bytes: encapsulation length] [N bytes: encapsulation] [12 bytes: AEAD nonce] [M bytes: ciphertext + auth tag]
+
+Header layout (8 bytes):
+  byte 0:   magic 0x50 ('P')
+  byte 1:   magic 0x51 ('Q')
+  byte 2:   version 0x02
+  byte 3:   format type 0x03 (KEM data encryption)
+  byte 4-5: 16-bit KEM algorithm ID (big-endian, from PQCAlgorithmId)
+  byte 6-7: 16-bit symmetric algorithm ID (big-endian, from PQCAlgorithmId)
+----
+
+**Wire format v1 (legacy, read-only):**
 
 [source,text]
 ----
 [4 bytes: encapsulation length] [N bytes: encapsulation] [12 bytes: AEAD nonce] [M bytes: ciphertext + auth tag]
 ----
 
+The unmarshal path auto-detects the format by peeking at the first two bytes: if they match the magic bytes `0x50 0x51` ("PQ"), the message is parsed as v2; otherwise it falls back to v1.
+Messages produced by Camel 4.22 and 4.23 (wire format v1) continue to decrypt without any configuration change.
+
 The KEM encapsulation allows the receiver to decapsulate the shared secret using their private key. The payload is then encrypted with an authenticated cipher (AEAD): 128-bit block ciphers use GCM and the ChaCha20 stream cipher uses ChaCha20-Poly1305, so both confidentiality and integrity are protected. Decryption fails if the ciphertext or its authentication tag has been modified.
 
 [NOTE]
 ====
 The authenticated wire format was introduced in Camel 4.22. Data encrypted by earlier versions used unauthenticated ECB and did not include a nonce, and cannot be decrypted by Camel 4.22 or later. See the Camel 4.x upgrade guide for details.
+====
+
+[IMPORTANT]
+====
+**Bouncy Castle 1.87 KEM interoperability and stored PQCDataFormat messages**
+
+Bouncy Castle 1.87 changes the default key derivation behavior for NTRU, NTRU LPRime and SNTRU Prime compared with 1.86. A ciphertext created with one version can therefore produce a different symmetric key when decapsulated with the other version; for `PQCDataFormat`, the AEAD authentication check will fail even when the encapsulation and key pair are otherwise accepted. Do not assume that changing the runtime Bouncy Castle version is transparent for stored messages using these algorithms. Re-encrypt retained data, or maintain an explicitly versioned migration/decryption path before upgrading.
+
+HQC key and ciphertext compatibility also changes between 1.86 and 1.87. Rotate affected HQC key pairs and redistribute the corresponding public keys rather than expecting old keys and ciphertexts to remain interoperable.
+
+ML-KEM is the recommended production KEM. The compatibility notes above apply to the named experimental algorithms and should be part of the deployment and rollback plan when they are used.
 ====
 
 == Basic Usage
@@ -138,7 +170,7 @@ YAML::
 |provider
 |String
 |null
-|JCE security provider (defaults to Bouncy Castle PQC provider)
+|JCE security provider. When omitted, the component prefers a Bouncy Castle provider that advertises the selected KeyGenerator service and algorithm (BC or BCPQC), falling back to a provider that advertises the standard KEM service when no KeyGenerator is available.
 
 |keyGenerator
 |KeyGenerator
@@ -161,8 +193,10 @@ The DataFormat requires a KeyPair to be available either:
 ----
 @BindToRegistry("pqcKeyPair")
 public KeyPair createMLKEMKeyPair() throws Exception {
-    KeyPairGenerator kpg = KeyPairGenerator.getInstance("ML-KEM", "BCPQC");
-    kpg.initialize(MLKEMParameterSpec.ml_kem_768, new SecureRandom());
+    KeyPairGenerator kpg = KeyPairGenerator.getInstance(
+            PQCKeyEncapsulationAlgorithms.MLKEM.getAlgorithm(),
+            PQCKeyEncapsulationAlgorithms.MLKEM.getBcProvider("KeyPairGenerator"));
+    kpg.initialize(PQCParameterSpecResolver.resolve("MLKEM", "ML-KEM-768"), new SecureRandom());
     return kpg.generateKeyPair();
 }
 
@@ -177,8 +211,10 @@ pqcFormat.setSymmetricKeyAlgorithm("AES");
 ._Java-only: configuring PQCDataFormat with KeyPair directly_
 [source,java]
 ----
-KeyPairGenerator kpg = KeyPairGenerator.getInstance("ML-KEM", "BCPQC");
-kpg.initialize(MLKEMParameterSpec.ml_kem_768, new SecureRandom());
+KeyPairGenerator kpg = KeyPairGenerator.getInstance(
+        PQCKeyEncapsulationAlgorithms.MLKEM.getAlgorithm(),
+        PQCKeyEncapsulationAlgorithms.MLKEM.getBcProvider("KeyPairGenerator"));
+kpg.initialize(PQCParameterSpecResolver.resolve("MLKEM", "ML-KEM-768"), new SecureRandom());
 KeyPair keyPair = kpg.generateKeyPair();
 
 PQCDataFormat pqcFormat = new PQCDataFormat();
@@ -209,7 +245,7 @@ from("direct:encrypt")
 **Experimental**
 
 * BIKE - Bit Flipping Key Encapsulation
-* CMCE - Classic McEliece
+* CMCE - Classic McEliece (deprecated: believed to be unsafe to use, and will be removed in a future release)
 * HQC - Hamming Quasi-Cyclic
 * FRODO - FrodoKEM
 * SABER - Saber KEM
@@ -339,7 +375,7 @@ public KeyPair createKeyPair() throws Exception {
         keyPair = manager.getKey("dataformat-key");
     } catch (Exception e) {
         keyPair = manager.generateKeyPair("MLKEM", "dataformat-key",
-            MLKEMParameterSpec.ml_kem_768);
+            PQCParameterSpecResolver.resolve("MLKEM", "ML-KEM-768"));
     }
 
     // Check if rotation needed
@@ -441,8 +477,10 @@ void testPQCDataFormatRoundTrip() throws Exception {
     Security.addProvider(new BouncyCastleProvider());
     Security.addProvider(new BouncyCastlePQCProvider());
 
-    KeyPairGenerator kpg = KeyPairGenerator.getInstance("ML-KEM", "BCPQC");
-    kpg.initialize(MLKEMParameterSpec.ml_kem_512, new SecureRandom());
+    KeyPairGenerator kpg = KeyPairGenerator.getInstance(
+            PQCKeyEncapsulationAlgorithms.MLKEM.getAlgorithm(),
+            PQCKeyEncapsulationAlgorithms.MLKEM.getBcProvider("KeyPairGenerator"));
+    kpg.initialize(PQCParameterSpecResolver.resolve("MLKEM", "ML-KEM-512"), new SecureRandom());
     KeyPair keyPair = kpg.generateKeyPair();
 
     PQCDataFormat pqcFormat = new PQCDataFormat();

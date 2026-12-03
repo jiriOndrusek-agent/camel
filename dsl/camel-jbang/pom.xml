@@ -23,7 +23,7 @@
     <parent>
         <groupId>org.apache.camel</groupId>
         <artifactId>dsl</artifactId>
-        <version>4.24.0-SNAPSHOT</version>
+        <version>4.25.0-SNAPSHOT</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
 
@@ -46,6 +46,7 @@
         <module>camel-jbang-plugin-test</module>
         <module>camel-jbang-plugin-tui</module>
         <module>camel-jbang-plugin-validate</module>
+        <module>camel-jbang-wsdl</module>
         <module>camel-jbang-it</module>
         <module>camel-launcher</module>
         <module>camel-launcher-container</module>

@@ -92,7 +92,8 @@ public class TextToImagePredictor extends AbstractTaskPredictor {
 
     @Override
     protected String getPythonScript() {
-        return loadPythonScript("text_to_image.py", config.getModelId(), config.getRevision(), config.getDevice());
+        return loadPythonScript("text_to_image.py", pythonString(config.getModelId()), pythonString(config.getRevision()),
+                pythonString(config.getDevice()));
     }
 
     @Override
@@ -116,7 +117,7 @@ public class TextToImagePredictor extends AbstractTaskPredictor {
             failOnPythonError(imageBytes != null ? new String(imageBytes, StandardCharsets.UTF_8) : null);
         }
         exchange.getMessage().setBody(imageBytes);
-        exchange.getMessage().setHeader("Content-Type", "image/png");
+        exchange.getMessage().setHeader(HuggingFaceConstants.CONTENT_TYPE, "image/png");
         exchange.getMessage().setHeader(HuggingFaceConstants.OUTPUT, imageBytes);
     }
 }

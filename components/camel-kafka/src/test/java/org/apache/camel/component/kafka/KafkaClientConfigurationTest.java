@@ -20,6 +20,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.TreeMap;
 
+import javax.net.ssl.KeyManager;
+
 import org.apache.camel.component.kafka.security.KafkaAuthType;
 import org.apache.camel.support.jsse.KeyManagersParameters;
 import org.apache.camel.support.jsse.KeyStoreParameters;
@@ -125,9 +127,29 @@ class KafkaClientConfigurationTest {
 
         assertEquals(producer, consumer);
         assertEquals("SSL", consumer.get(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG));
-        assertEquals("/keystore.jks", consumer.get(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG));
-        assertEquals("/truststore.jks", consumer.get(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG));
-        assertEquals("TLSv1.3", consumer.get(SslConfigs.SSL_PROTOCOL_CONFIG));
+        assertEquals(CamelSslEngineFactory.class, producer.get(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG));
+        assertEquals(CamelSslEngineFactory.class, consumer.get(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG));
+        assertEquals("https", consumer.get(SslConfigs.SSL_ENDPOINT_IDENTIFICATION_ALGORITHM_CONFIG));
+        assertFalse(consumer.containsKey(SslConfigs.SSL_KEYSTORE_LOCATION_CONFIG));
+        assertFalse(consumer.containsKey(SslConfigs.SSL_TRUSTSTORE_LOCATION_CONFIG));
+        assertFalse(consumer.containsKey(SslConfigs.SSL_PROTOCOL_CONFIG));
+    }
+
+    @Test
+    void existingKeyManagerIsHandledByCamelSslEngineFactory() {
+        KeyManagersParameters keyManagers = new KeyManagersParameters();
+        keyManagers.setKeyManager(new KeyManager() {
+        });
+        SSLContextParameters sslContextParameters = new SSLContextParameters();
+        sslContextParameters.setKeyManagers(keyManagers);
+
+        KafkaConfiguration config = new KafkaConfiguration();
+        config.setSslContextParameters(sslContextParameters);
+
+        assertEquals(CamelSslEngineFactory.class,
+                config.createProducerProperties().get(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG));
+        assertEquals(CamelSslEngineFactory.class,
+                config.createConsumerProperties().get(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG));
     }
 
     @Test

@@ -23,7 +23,7 @@
     <parent>
         <groupId>org.apache.camel</groupId>
         <artifactId>camel-ibm-parent</artifactId>
-        <version>4.24.0-SNAPSHOT</version>
+        <version>4.25.0-SNAPSHOT</version>
     </parent>
 
     <artifactId>camel-ibm-watsonx-ai</artifactId>
@@ -46,6 +46,13 @@
         <dependency>
             <groupId>com.ibm.watsonx</groupId>
             <artifactId>watsonx-ai</artifactId>
+            <version>${ibm-watsonx-ai-sdk-version}</version>
+        </dependency>
+        <!-- the JSON binding of the SDK, which ships none since 0.50.0: Jackson 3, with the version Camel manages
+             (jackson3-version). There must be exactly one binding on the classpath (not also watsonx-ai-jackson2) -->
+        <dependency>
+            <groupId>com.ibm.watsonx</groupId>
+            <artifactId>watsonx-ai-jackson3</artifactId>
             <version>${ibm-watsonx-ai-sdk-version}</version>
         </dependency>
 

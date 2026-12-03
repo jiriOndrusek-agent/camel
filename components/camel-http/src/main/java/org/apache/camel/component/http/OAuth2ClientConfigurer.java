@@ -99,8 +99,20 @@ public class OAuth2ClientConfigurer extends ServiceSupport implements HttpClient
 
     @Override
     public void configureHttpClient(HttpClientBuilder clientBuilder) {
-        // create a new http client only used for oauth token requests
+        // Build the OAuth2 token client from the endpoint's builder so it inherits TLS settings
+        // (sslContextParameters, x509HostnameVerifier), proxy configuration, timeouts, and all other
+        // httpClient.* options.  Mark the connection manager as shared so the token client does not
+        // consider itself the owner: when the token client closes on doStop(), it must NOT shut down the
+        // endpoint's connection pool.  HttpEndpoint.doStop() closes the connection manager explicitly
+        // when it is not the component's shared manager (CAMEL-27233).
+        clientBuilder.setConnectionManagerShared(true);
         this.httpClient = clientBuilder.build();
+        // Restore connManagerShared=false so that the endpoint's own client, built from this same
+        // builder after all configurers have run (HttpEndpoint.createHttpClient()), does not suppress
+        // IdleConnectionEvictor when evictIdleConnections/evictExpiredConnections was configured.
+        // HttpEndpoint.createHttpClient() will set connManagerShared=true again on its own if it
+        // determines that the endpoint is using the component's shared connection manager.
+        clientBuilder.setConnectionManagerShared(false);
 
         clientBuilder.addRequestInterceptorFirst((HttpRequest request, EntityDetails entity, HttpContext context) -> {
             URI requestUri = getUriFromRequest(request);
@@ -139,16 +151,37 @@ public class OAuth2ClientConfigurer extends ServiceSupport implements HttpClient
     }
 
     private boolean isTargetAuthority(URI requestUri) {
-        if (targetUri == null) {
-            return true;
-        }
-        if (targetUri.getScheme() == null || targetUri.getHost() == null
-                || requestUri == null || requestUri.getScheme() == null || requestUri.getHost() == null) {
+        return sameAuthority(targetUri, requestUri);
+    }
+
+    /**
+     * Whether the given HTTP request targets the same authority (scheme, host, effective port) as {@code endpointUri}.
+     * <p>
+     * Used by {@link HttpEndpoint} to guard against sending bearer tokens to a redirect target chosen by the remote
+     * server rather than by the route author.
+     */
+    static boolean isTargetAuthority(HttpRequest request, URI endpointUri) {
+        try {
+            return sameAuthority(endpointUri, request.getUri());
+        } catch (URISyntaxException e) {
             return false;
         }
-        return targetUri.getScheme().equalsIgnoreCase(requestUri.getScheme())
-                && targetUri.getHost().equalsIgnoreCase(requestUri.getHost())
-                && effectivePort(targetUri) == effectivePort(requestUri);
+    }
+
+    private static boolean sameAuthority(URI endpointUri, URI requestUri) {
+        if (endpointUri == null) {
+            return true;
+        }
+        if (requestUri == null) {
+            return false;
+        }
+        if (endpointUri.getScheme() == null || endpointUri.getHost() == null
+                || requestUri.getScheme() == null || requestUri.getHost() == null) {
+            return false;
+        }
+        return endpointUri.getScheme().equalsIgnoreCase(requestUri.getScheme())
+                && endpointUri.getHost().equalsIgnoreCase(requestUri.getHost())
+                && effectivePort(endpointUri) == effectivePort(requestUri);
     }
 
     /**

@@ -39,12 +39,14 @@ import org.apache.camel.support.DefaultEndpoint;
              syntax = "alibaba-sms:operation", category = { Category.CLOUD, Category.MESSAGING },
              headersClass = SMSHeaders.class, producerOnly = true)
 @BodyTypes(producerIn = @BodyType(value = Carrier.ANY,
-                                  description = "Not used: sendSms takes the phone numbers, sign name, template code and"
-                                                + " template parameters from options or headers, such as"
-                                                + " CamelAlibabaSmsTemplateParam"),
+                                  description = "Not used: sendSms takes the phone numbers, sign name, template code, template"
+                                                + " parameters and external transaction ID from options, from headers such as"
+                                                + " CamelAlibabaSmsTemplateParam, or from exchange properties of the same"
+                                                + " names"),
            producerOut = @BodyType(value = Carrier.MAP,
                                    description = "A Map of the response: the statusCode, and the code, message, bizId and"
-                                                 + " requestId the service returns"))
+                                                 + " requestId the service returns. The producer fails the exchange with a"
+                                                 + " com.aliyun.tea.TeaException for a Code other than OK, or none"))
 public class SMSEndpoint extends DefaultEndpoint {
 
     @UriPath(description = "The operation that the producer performs. The CamelAlibabaSmsOperation header replaces this option"
@@ -128,7 +130,7 @@ public class SMSEndpoint extends DefaultEndpoint {
                             + " creates this client when the producer processes its first message.",
               displayName = "SMS Client", label = "advanced")
     @Metadata(autowired = true)
-    private Client smsClient;
+    private volatile Client smsClient;
 
     private boolean autowiredSmsClient;
 
@@ -151,17 +153,35 @@ public class SMSEndpoint extends DefaultEndpoint {
     }
 
     public Client initClient() throws Exception {
-        if (smsClient != null) {
-            return smsClient;
+        Client answer = smsClient;
+        if (answer == null) {
+            lock.lock();
+            try {
+                answer = smsClient;
+                if (answer == null) {
+                    answer = createClient();
+                    smsClient = answer;
+                }
+            } finally {
+                lock.unlock();
+            }
         }
-        smsClient = SMSUtils.createClient(this);
-        return smsClient;
+        return answer;
+    }
+
+    Client createClient() throws Exception {
+        return SMSUtils.createClient(this);
     }
 
     @Override
     protected void doStop() throws Exception {
-        if (smsClient != null && !autowiredSmsClient) {
-            smsClient = null;
+        lock.lock();
+        try {
+            if (smsClient != null && !autowiredSmsClient) {
+                smsClient = null;
+            }
+        } finally {
+            lock.unlock();
         }
         super.doStop();
     }
@@ -259,7 +279,12 @@ public class SMSEndpoint extends DefaultEndpoint {
     }
 
     public void setSmsClient(Client smsClient) {
-        this.smsClient = smsClient;
-        this.autowiredSmsClient = smsClient != null;
+        lock.lock();
+        try {
+            this.smsClient = smsClient;
+            this.autowiredSmsClient = smsClient != null;
+        } finally {
+            lock.unlock();
+        }
     }
 }

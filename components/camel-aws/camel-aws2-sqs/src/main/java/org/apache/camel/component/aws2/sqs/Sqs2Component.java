@@ -31,7 +31,8 @@ import software.amazon.awssdk.regions.Region;
  */
 @Component("aws2-sqs")
 public class Sqs2Component extends HealthCheckComponent {
-    @Metadata
+    @Metadata(description = "The configuration that the endpoints of this component start from. Each endpoint gets a copy of"
+                            + " it, and the options of the endpoint replace its values.")
     private Sqs2Configuration configuration = new Sqs2Configuration();
 
     public Sqs2Component() {
@@ -79,6 +80,12 @@ public class Sqs2Component extends HealthCheckComponent {
             throw new IllegalArgumentException(
                     "Extending message visibility (extendMessageVisibility) requires visibilityTimeout to be set on the Endpoint.");
         }
+        // the extender runs every visibilityTimeout / 2 whole seconds, so with less than 2 seconds it is always late
+        if (configuration.isExtendMessageVisibility() && configuration.getVisibilityTimeout() < 2) {
+            throw new IllegalArgumentException(
+                    "Extending message visibility (extendMessageVisibility) requires visibilityTimeout to be at least 2 seconds, was: "
+                                               + configuration.getVisibilityTimeout());
+        }
         return sqsEndpoint;
     }
 
@@ -86,9 +93,6 @@ public class Sqs2Component extends HealthCheckComponent {
         return configuration;
     }
 
-    /**
-     * The AWS SQS default configuration
-     */
     public void setConfiguration(Sqs2Configuration configuration) {
         this.configuration = configuration;
     }

@@ -16,6 +16,8 @@
  */
 package org.apache.camel.component.azure.servicebus;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -237,5 +239,66 @@ class ServiceBusEndpointTest extends CamelTestSupport {
         ServiceBusSenderClient senderClient = factory.createServiceBusSenderClient(configuration);
         assertNotNull(senderClient);
         senderClient.close();
+    }
+
+    @Test
+    void testSessionIdleTimeoutDefaultIsMinusOne() throws Exception {
+        final String uri = "azure-servicebus://testTopicOrQueue";
+        final String remaining = "testTopicOrQueue";
+        final Map<String, Object> params = new HashMap<>();
+        params.put("connectionString", "testString");
+        params.put("sessionEnabled", "true");
+
+        final ServiceBusEndpoint endpoint
+                = (ServiceBusEndpoint) context.getComponent("azure-servicebus", ServiceBusComponent.class)
+                        .createEndpoint(uri, remaining, params);
+
+        assertEquals(-1L, endpoint.getConfiguration().getSessionIdleTimeout());
+    }
+
+    @Test
+    void testSessionIdleTimeoutFromUri() throws Exception {
+        final String uri = "azure-servicebus://testTopicOrQueue";
+        final String remaining = "testTopicOrQueue";
+        final Map<String, Object> params = new HashMap<>();
+        params.put("connectionString", "testString");
+        params.put("sessionEnabled", "true");
+        params.put("sessionIdleTimeout", "300000");
+
+        final ServiceBusEndpoint endpoint
+                = (ServiceBusEndpoint) context.getComponent("azure-servicebus", ServiceBusComponent.class)
+                        .createEndpoint(uri, remaining, params);
+
+        assertTrue(endpoint.getConfiguration().isSessionEnabled());
+        assertEquals(300_000L, endpoint.getConfiguration().getSessionIdleTimeout());
+    }
+
+    @Test
+    void testScheduledEnqueueTimeInUri() {
+        final OffsetDateTime expected = OffsetDateTime.of(2026, 11, 18, 23, 0, 0, 0, ZoneOffset.ofHours(1));
+
+        // a plain + in the URI is decoded to a space, which the converter reads as a +
+        ServiceBusEndpoint endpoint = context.getEndpoint(
+                "azure-servicebus:plusQueue?producerOperation=scheduleMessages&scheduledEnqueueTime=2026-11-18T23:00:00+01:00"
+                                                          + "&connectionString=testString",
+                ServiceBusEndpoint.class);
+        assertEquals(ServiceBusProducerOperationDefinition.scheduleMessages,
+                endpoint.getConfiguration().getProducerOperation());
+        assertEquals(expected, endpoint.getConfiguration().getScheduledEnqueueTime());
+
+        endpoint = context.getEndpoint(
+                "azure-servicebus:encodedQueue?scheduledEnqueueTime=2026-11-18T23:00:00%2B01:00&connectionString=testString",
+                ServiceBusEndpoint.class);
+        assertEquals(expected, endpoint.getConfiguration().getScheduledEnqueueTime());
+
+        endpoint = context.getEndpoint(
+                "azure-servicebus:rawQueue?scheduledEnqueueTime=RAW(2026-11-18T23:00:00+01:00)&connectionString=testString",
+                ServiceBusEndpoint.class);
+        assertEquals(expected, endpoint.getConfiguration().getScheduledEnqueueTime());
+
+        endpoint = context.getEndpoint(
+                "azure-servicebus:utcQueue?scheduledEnqueueTime=2026-11-18T22:00:00Z&connectionString=testString",
+                ServiceBusEndpoint.class);
+        assertEquals(expected.toInstant(), endpoint.getConfiguration().getScheduledEnqueueTime().toInstant());
     }
 }

@@ -2,7 +2,7 @@
 :doctitle: Pinecone
 :shortname: pinecone
 :artifactid: camel-pinecone
-:description: Perform operations on the Pinecone Vector Database.
+:description: Create and delete indexes and collections, and upsert, update, fetch, query and delete vectors in the Pinecone vector database.
 :since: 4.6
 :supportlevel: Stable
 :tabs-sync-option:
@@ -22,7 +22,7 @@ The Pinecone Component provides support for interacting with the https://pinecon
 pinecone:collection[?options]
 ----
 
-Where *collection* represents a named set of points (vectors with a payload) defined in your database.
+Where *collection* is the name of the Pinecone collection, a static copy of an index, that CREATE_COLLECTION creates and DELETE_COLLECTION deletes. The other actions work on the index of the `indexName` option or the `CamelPineconeIndexName` header, and do not use it.
 
 
 // component options: START
@@ -78,6 +78,6 @@ The vector of UPSERT, UPDATE and QUERY is the message body: a List of numbers, s
 
 UPSERT stores the `CamelPineconeMetadata` header, a `com.google.protobuf.Struct`, as the metadata of the vector, and UPDATE sets the fields of that header in the metadata of the vector.
 
-The `pinecone:embeddings` data type transformer turns the embedding of the `CamelLangChain4jEmbeddingsVector` header, which the langchain4j-embeddings component sets, into the vector of the message body, and fails when the header is missing. It puts the text of a LangChain4j `TextSegment` or `String` body in the `text_segment` field of the `CamelPineconeMetadata` header, and keeps the other fields of that header. Without the `CamelPineconeIndexName` and `CamelPineconeIndexId` headers, it sets them to `embeddings` and to a random UUID.
+The `pinecone:embeddings` data type transformer turns the embedding of the `CamelLangChain4jEmbeddingsVector` header, which the langchain4j-embeddings component sets, into the vector of the message body, and fails when the header is missing. It puts the text of a LangChain4j `TextSegment` or `String` body in the `text_segment` field of the `CamelPineconeMetadata` header, and keeps the other fields of that header. Without the `CamelPineconeIndexId` header, it sets it to a random UUID. It leaves the `CamelPineconeIndexName` header unset when the route does not set it, so that the producer uses the `indexName` option of its endpoint.
 
 The `pinecone:rag` data type transformer turns the result of a QUERY or QUERY_BY_ID into the List of the texts of its matches, read from their `text_segment` metadata, which the query returns when the `CamelPineconeQueryIncludeMetadata` header is `true`.

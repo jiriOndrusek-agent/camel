@@ -36,11 +36,14 @@ import org.apache.camel.spi.Transformer;
  * an object read from a bucket or a file to upload, is not read into memory. Any other stream is read into a byte
  * array, as it may be read only once.
  */
-@DataTypeTransformer(name = "application-octet-stream")
+@DataTypeTransformer(name = "application-octet-stream",
+                     description = "Converts the body to a byte array, keeping a stream cache or a file body as it is,"
+                                   + " and sets the Content-Type header to application/octet-stream")
 @BodyTypes(transformerIn = @BodyType(value = { Carrier.TEXT, Carrier.BYTES, Carrier.STREAM, Carrier.FILE, Carrier.NULL },
                                      description = "A body Camel can convert to a byte array: a number fails, and a null"
                                                    + " body stays null"),
            transformerOut = @BodyType(value = { Carrier.BYTES, Carrier.STREAM, Carrier.FILE, Carrier.NULL },
+                                      format = "binary",
                                       description = "A stream cache or a file body is kept as it is and a null body"
                                                     + " stays null; any other body becomes a byte array"))
 public class ByteArrayDataTypeTransformer extends Transformer {

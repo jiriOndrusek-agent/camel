@@ -41,12 +41,14 @@ import org.apache.camel.support.DefaultEndpoint;
 @BodyTypes(producerIn = @BodyType(value = {
         Carrier.TEXT, Carrier.BYTES, Carrier.STREAM, Carrier.FILE, Carrier.MAP, Carrier.LIST, Carrier.POJO },
                                   description = "The event to publish: the JSON text of the data of the event, as text, or as"
-                                                + " bytes, a stream or a file read in the charset of the exchange (UTF-8 by"
-                                                + " default), with the source, the type and the bus from the options or"
-                                                + " headers; a Map of the event fields, such as eventSource, eventType and"
-                                                + " eventData, where a Map or a POJO as data is serialized to JSON; a"
-                                                + " CloudEvent of the Alibaba SDK; or a List of these for a batch. Another POJO"
-                                                + " or no body fails"),
+                                                + " bytes, a stream, a file or a POJO that converts to bytes, such as a"
+                                                + " ByteBuffer, read in the charset of the exchange (UTF-8 by default), with"
+                                                + " the source, the type and the bus from the options, headers or exchange"
+                                                + " properties; a Map of the event fields, such as eventSource, eventType and"
+                                                + " eventData, where a Map or a POJO as data is serialized to JSON with Gson,"
+                                                + " so pass a Jackson JsonNode as its JSON text; a CloudEvent of the Alibaba"
+                                                + " SDK; or a List of these for a batch. Another collection, an array other"
+                                                + " than a byte[], a POJO that does not convert to bytes, or no body fails"),
            producerOut = @BodyType(value = Carrier.MAP, javaType = "java.util.Map",
                                    description = "A Map with the requestId, the failedEntryCount, the resourceOwnerAccountId"
                                                  + " and the entryList of the response, with the request id in the"
@@ -73,6 +75,12 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
               displayName = "Endpoint")
     @Metadata(required = true)
     private String endpoint;
+
+    @UriParam(description = "Whether the producer sends its requests to EventBridge over HTTPS. If false, it sends them over"
+                            + " HTTP. Not used when the eventBridgeClient option is set or autowired.",
+              displayName = "TLS", label = "security", defaultValue = "true", security = "insecure:ssl",
+              insecureValue = "false")
+    private boolean tls = true;
 
     @UriParam(description = "The AccessKey ID of the AccessKey pair for the requests that the producer sends to EventBridge. If"
                             + " not set, the accessKey of the serviceKeys option is used, and one of the two is required. Not"
@@ -169,13 +177,13 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
               displayName = "Event Source Cache TTL", label = "producer,advanced", defaultValue = "300000")
     private long eventSourceCacheTtl = 300000L;
 
-    @UriParam(description = "To use a custom com.aliyun.eventbridge.EventBridgeClient. The producer sends its requests with"
-                            + " this client, and the region, endpoint, accessKey, secretKey and serviceKeys options are not"
+    @UriParam(description = "To use a custom com.aliyun.eventbridge.EventBridgeClient. The producer sends requests with this"
+                            + " client, and the region, endpoint, tls, accessKey, secretKey and serviceKeys options are not"
                             + " used. If no client is set or autowired, the Camel endpoint creates an EventBridgeClient from"
                             + " these options. It creates this client when the producer processes its first message.",
               displayName = "EventBridge Client", label = "advanced")
     @Metadata(autowired = true)
-    private EventBridgeClient eventBridgeClient;
+    private volatile EventBridgeClient eventBridgeClient;
 
     private boolean autowiredEventBridgeClient;
     private EventSourceCache eventSourceCache;
@@ -199,11 +207,24 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
     }
 
     public EventBridgeClient initClient() {
-        if (eventBridgeClient != null) {
-            return eventBridgeClient;
+        EventBridgeClient answer = eventBridgeClient;
+        if (answer == null) {
+            lock.lock();
+            try {
+                answer = eventBridgeClient;
+                if (answer == null) {
+                    answer = createClient();
+                    eventBridgeClient = answer;
+                }
+            } finally {
+                lock.unlock();
+            }
         }
-        eventBridgeClient = AlibabaEventBridgeUtils.createClient(this);
-        return eventBridgeClient;
+        return answer;
+    }
+
+    EventBridgeClient createClient() {
+        return AlibabaEventBridgeUtils.createClient(this);
     }
 
     @Override
@@ -216,8 +237,13 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
 
     @Override
     protected void doStop() throws Exception {
-        if (eventBridgeClient != null && !autowiredEventBridgeClient) {
-            eventBridgeClient = null;
+        lock.lock();
+        try {
+            if (eventBridgeClient != null && !autowiredEventBridgeClient) {
+                eventBridgeClient = null;
+            }
+        } finally {
+            lock.unlock();
         }
         if (eventSourceCache != null) {
             eventSourceCache.clear();
@@ -248,6 +274,14 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
 
     public void setEndpoint(String endpoint) {
         this.endpoint = endpoint;
+    }
+
+    public boolean isTls() {
+        return tls;
+    }
+
+    public void setTls(boolean tls) {
+        this.tls = tls;
     }
 
     public String getAccessKey() {
@@ -359,7 +393,12 @@ public class AlibabaEventBridgeEndpoint extends DefaultEndpoint {
     }
 
     public void setEventBridgeClient(EventBridgeClient eventBridgeClient) {
-        this.eventBridgeClient = eventBridgeClient;
-        this.autowiredEventBridgeClient = eventBridgeClient != null;
+        lock.lock();
+        try {
+            this.eventBridgeClient = eventBridgeClient;
+            this.autowiredEventBridgeClient = eventBridgeClient != null;
+        } finally {
+            lock.unlock();
+        }
     }
 }

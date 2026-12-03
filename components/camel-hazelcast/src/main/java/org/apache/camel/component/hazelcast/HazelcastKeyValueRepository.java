@@ -31,6 +31,7 @@ import org.apache.camel.api.management.ManagedAttribute;
 import org.apache.camel.api.management.ManagedOperation;
 import org.apache.camel.api.management.ManagedResource;
 import org.apache.camel.spi.Configurer;
+import org.apache.camel.spi.InMemoryStrategy;
 import org.apache.camel.spi.KeyValueRepository;
 import org.apache.camel.spi.Metadata;
 import org.apache.camel.support.KeyValueRepositoryHelper;
@@ -56,11 +57,12 @@ import org.apache.camel.util.ObjectHelper;
  * @since 4.23
  */
 @Metadata(label = "bean",
-          description = "A Hazelcast-based KeyValueRepository with native per-entry TTL support.",
+          description = "Key-value repository that stores the entries in a Hazelcast map (IMap), shared by the members of the"
+                        + " Hazelcast cluster, with a time to live per entry handled by Hazelcast.",
           annotations = { "interfaceName=org.apache.camel.spi.KeyValueRepository" })
 @Configurer(metadataOnly = true)
 @ManagedResource(description = "Hazelcast based key-value repository")
-public class HazelcastKeyValueRepository extends ServiceSupport implements KeyValueRepository {
+public class HazelcastKeyValueRepository extends ServiceSupport implements KeyValueRepository, InMemoryStrategy {
 
     private boolean useLocalHzInstance;
     private IMap<String, byte[]> map;
@@ -68,7 +70,9 @@ public class HazelcastKeyValueRepository extends ServiceSupport implements KeyVa
     @Metadata(description = "Name of the Hazelcast map to use", defaultValue = "HazelcastKeyValueRepository")
     private String mapName = HazelcastKeyValueRepository.class.getSimpleName();
 
-    @Metadata(description = "To use an existing Hazelcast instance instead of creating a local one")
+    @Metadata(description = "The Hazelcast instance to use. When not set, the repository starts its own Hazelcast member,"
+                            + " configured from the Hazelcast XML configuration (hazelcast.xml) or the Hazelcast defaults, and"
+                            + " shuts it down when it stops.")
     private HazelcastInstance hazelcastInstance;
     @Metadata(label = "advanced,security",
               description = "Sets an ObjectInputFilter pattern (jdk.serialFilter syntax) applied when deserializing"
@@ -213,8 +217,18 @@ public class HazelcastKeyValueRepository extends ServiceSupport implements KeyVa
         return map.remove(key, expectedBytes);
     }
 
+    /**
+     * Whether the entries are kept only in memory, decided when asked as the cluster changes; see
+     * {@link HazelcastUtil#isInMemory(HazelcastInstance, String)}.
+     */
     @Override
-    @ManagedAttribute(description = "The number of entries in the repository")
+    @ManagedAttribute(description = "Whether the entries are kept only in memory (lost when the application stops)")
+    public boolean isInMemory() {
+        return map != null && HazelcastUtil.isInMemory(hazelcastInstance, mapName);
+    }
+
+    @Override
+    @ManagedOperation(description = "The number of entries in the repository")
     public int size() {
         return map.size();
     }

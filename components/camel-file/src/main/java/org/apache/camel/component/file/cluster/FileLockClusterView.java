@@ -24,11 +24,14 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -48,6 +51,12 @@ public class FileLockClusterView extends AbstractCamelClusterView {
     // It isolates the critical section making sure only one service creates the files.
     private static final ReentrantLock contextStartLock = new ReentrantLock();
     private static final Logger LOGGER = LoggerFactory.getLogger(FileLockClusterView.class);
+    // The lock files that a view of this JVM has locked or is trying to lock, with that view. The file locks are
+    // locks of the process (POSIX fcntl locks on Linux and macOS), and closing any channel of a file releases all the
+    // locks of the process on it (see FileLock), while the FileLock of the holder still says it is valid. So a view
+    // must not open (and then close) a channel on a lock file that another view of the JVM has locked: it does not try
+    // the lock while the path is registered here.
+    private static final Map<Path, FileLockClusterView> LOCK_PATHS = new ConcurrentHashMap<>();
 
     private final ClusterMember localMember;
     private final Path leaderLockPath;
@@ -58,6 +67,18 @@ public class FileLockClusterView extends AbstractCamelClusterView {
     private volatile RandomAccessFile leaderLockFile;
     private volatile RandomAccessFile leaderDataFile;
     private volatile FileLock lock;
+    // the key of the lock file in LOCK_PATHS while the view holds the lock (written with lock, under stateLock)
+    private volatile Path lockPathKey;
+    // The opens of the lock file that acquireLock gave up on and that are still running (an attempt that timed out
+    // keeps running, as the cluster task executor cannot interrupt it), and the key of the lock file to remove from
+    // LOCK_PATHS when the last of them ended (both guarded by stateLock). Closing a channel of the lock file releases the
+    // lock of the process (see LOCK_PATHS), so the file of such an open must not be left to the garbage collector, which
+    // closes it at any time, also while this view or another view of the JVM holds the lock. It is closed as soon as it
+    // is opened, and until then the view keeps the key registered and does not try the lock. If such an open never
+    // returns (a hung mount), no view of this JVM tries the lock again until the JVM restarts: both survive a stop and
+    // start of the view, as the open is still running.
+    private int lateLockFileOpens;
+    private Path lateLockFileOpensKey;
     private int heartbeatTimeoutMultiplier;
     private long acquireLockIntervalMilliseconds;
     private FileLockClusterTaskExecutor clusterTaskExecutor;
@@ -154,6 +175,7 @@ public class FileLockClusterView extends AbstractCamelClusterView {
         final FileLock heldLock;
         final RandomAccessFile heldLockFile;
         final RandomAccessFile heldDataFile;
+        final Path heldLockPathKey;
         stateLock.lock();
         try {
             // A leadership check that is running now can no longer publish a lock it acquires: it re-checks the
@@ -165,9 +187,11 @@ public class FileLockClusterView extends AbstractCamelClusterView {
             heldLock = lock;
             heldLockFile = leaderLockFile;
             heldDataFile = leaderDataFile;
+            heldLockPathKey = lockPathKey;
             lock = null;
             leaderLockFile = null;
             leaderDataFile = null;
+            lockPathKey = null;
         } finally {
             stateLock.unlock();
         }
@@ -201,6 +225,7 @@ public class FileLockClusterView extends AbstractCamelClusterView {
             releaseFileLock(heldLock);
             closeFile(heldLockFile);
             closeFile(heldDataFile);
+            unregisterLockPath(heldLockPathKey);
             clusterLeaderInfoRef.set(null);
         }
     }
@@ -208,11 +233,12 @@ public class FileLockClusterView extends AbstractCamelClusterView {
     /**
      * The lock, lock file and data file taken over from this view by {@link #takeOver(long)}.
      */
-    private record HeldLock(FileLock lock, RandomAccessFile lockFile, RandomAccessFile dataFile) {
-        void release() {
+    private record HeldLock(FileLock lock, RandomAccessFile lockFile, RandomAccessFile dataFile, Path lockPathKey) {
+        void release(FileLockClusterView view) {
             releaseFileLock(lock);
             closeFile(lockFile);
             closeFile(dataFile);
+            view.unregisterLockPath(lockPathKey);
         }
     }
 
@@ -227,10 +253,11 @@ public class FileLockClusterView extends AbstractCamelClusterView {
             if (gen != generation) {
                 return null;
             }
-            HeldLock held = new HeldLock(lock, leaderLockFile, leaderDataFile);
+            HeldLock held = new HeldLock(lock, leaderLockFile, leaderDataFile, lockPathKey);
             lock = null;
             leaderLockFile = null;
             leaderDataFile = null;
+            lockPathKey = null;
             localMember.setStatus(ClusterMemberStatus.FOLLOWER);
             return held;
         } finally {
@@ -241,6 +268,82 @@ public class FileLockClusterView extends AbstractCamelClusterView {
     private void closeInternal() {
         releaseFileLock();
         closeLockFiles();
+        // Safe without stateLock: closeInternal() is only called from doStart() under contextStartLock,
+        // before the first scheduleTryLock(), so no concurrent acquireLock() writes lockPathKey here.
+        unregisterLockPath(lockPathKey);
+        lockPathKey = null;
+    }
+
+    /**
+     * The key of the lock file in the JVM-wide registry (see {@link #resolveLockPathKey()}). Resolving it reads the
+     * file system, so it runs through the cluster task executor with the cluster data task timeout and attempts, like
+     * the other file I/O of the leadership check: on a hung network mount the attempt fails instead of blocking the
+     * check (and the other checks of the service, which share its scheduler thread). Returns null if the check was
+     * interrupted.
+     */
+    private Path lockPathKey() throws ExecutionException, TimeoutException {
+        return clusterTaskExecutor.run(ThrowingHelper.wrapAsSupplier(new ThrowingSupplier<Path, Throwable>() {
+            @Override
+            public Path get() throws Throwable {
+                return resolveLockPathKey();
+            }
+        }));
+    }
+
+    /**
+     * The absolute path of the lock file, with the symbolic links of its directory resolved, so that two services
+     * configured with different paths to one directory share the key. If the directory cannot be resolved, the attempt
+     * fails rather than use a key that may differ from the key of another view (opening the lock file would fail
+     * without the directory anyway).
+     */
+    Path resolveLockPathKey() throws IOException {
+        Path path = leaderLockPath.toAbsolutePath().normalize();
+        Path parent = path.getParent();
+        return parent != null ? parent.toRealPath().resolve(path.getFileName()) : path;
+    }
+
+    private void unregisterLockPath(Path key) {
+        if (key != null) {
+            stateLock.lock();
+            try {
+                if (lateLockFileOpens > 0) {
+                    // removed when the last late open of the lock file ended
+                    lateLockFileOpensKey = key;
+                } else {
+                    LOCK_PATHS.remove(key, this);
+                }
+            } finally {
+                stateLock.unlock();
+            }
+        }
+    }
+
+    private boolean hasLateLockFileOpens() {
+        stateLock.lock();
+        try {
+            return lateLockFileOpens > 0;
+        } finally {
+            stateLock.unlock();
+        }
+    }
+
+    private void lateLockFileOpenEnded() {
+        boolean last;
+        stateLock.lock();
+        try {
+            lateLockFileOpens--;
+            last = lateLockFileOpens == 0;
+            if (last && lateLockFileOpensKey != null) {
+                LOCK_PATHS.remove(lateLockFileOpensKey, this);
+                lateLockFileOpensKey = null;
+            }
+        } finally {
+            stateLock.unlock();
+        }
+        if (last) {
+            LOGGER.info("The open of lock file {} that timed out has ended (cluster-member-id={})",
+                    leaderLockPath, localMember.getUuid());
+        }
     }
 
     private void closeLockFiles() {
@@ -325,7 +428,7 @@ public class FileLockClusterView extends AbstractCamelClusterView {
                                 localMember.getUuid());
                         fireLeadershipChangedEvent((CamelClusterMember) null);
                         clusterLeaderInfoRef.set(null);
-                        held.release();
+                        held.release(this);
                     }
                     return;
                 }
@@ -347,7 +450,12 @@ public class FileLockClusterView extends AbstractCamelClusterView {
                 if (isLeaderStale(latestClusterLeaderInfo, previousClusterLeaderInfo)
                         || canReclaimLeadership(latestClusterLeaderInfo)) {
                     if (previousClusterLeaderInfo != null && canReclaimLeadership(previousClusterLeaderInfo)) {
-                        // Backoff so the current cluster leader can notice leadership is relinquished
+                        // Backoff so the current cluster leader can notice leadership is relinquished. Only for this
+                        // check: the cluster data still names this member because no leader has written it since the
+                        // last attempt to take the lock failed, so the next check tries again. Otherwise a member
+                        // whose attempt failed (for example on a transient I/O error) would back off for good, and a
+                        // cluster with no other member would stay without a leader.
+                        clusterLeaderInfoRef.compareAndSet(latestClusterLeaderInfo, null);
                         return;
                     }
 
@@ -394,13 +502,36 @@ public class FileLockClusterView extends AbstractCamelClusterView {
             // stopped while the cluster data was read: do not take the lock, even briefly
             return false;
         }
+        if (hasLateLockFileOpens()) {
+            LOGGER.debug("An open of lock file {} that timed out is still running (cluster-member-id={}), not trying the lock",
+                    leaderLockPath, localMember.getUuid());
+            return false;
+        }
+        // resolved before the key is registered, so a timeout leaves nothing in LOCK_PATHS
+        Path key = lockPathKey();
+        if (key == null) {
+            // interrupted while resolving the key
+            return false;
+        }
+        FileLockClusterView holder = LOCK_PATHS.putIfAbsent(key, this);
+        if (holder != null) {
+            // another view of this JVM holds (or is trying) the lock: trying it here would fail anyway, and closing
+            // the channel afterwards would release the lock of that view at OS level (see LOCK_PATHS)
+            LOGGER.debug("Lock on file {} is held by another cluster view of this JVM (cluster-member-id={}), not trying it",
+                    leaderLockPath, holder.localMember.getUuid());
+            return false;
+        }
         RandomAccessFile newLockFile = null;
         RandomAccessFile newDataFile = null;
         FileLock newLock = null;
         boolean published = false;
         try {
             newLockFile = createRandomAccessFile(leaderLockPath);
-            newDataFile = createRandomAccessFile(leaderDataPath);
+            if (newLockFile != null) {
+                // null if an open of the lock file is still running: the lock is not tried, so the data file is not
+                // needed
+                newDataFile = createRandomAccessFile(leaderDataPath);
+            }
             if (newLockFile != null && newDataFile != null) {
                 newLock = newLockFile.getChannel().tryLock(0, Math.max(1, newLockFile.getChannel().size()), false);
             }
@@ -412,6 +543,7 @@ public class FileLockClusterView extends AbstractCamelClusterView {
                         lock = newLock;
                         leaderLockFile = newLockFile;
                         leaderDataFile = newDataFile;
+                        lockPathKey = key;
                         localMember.setStatus(ClusterMemberStatus.LEADER);
                         clusterLeaderInfoRef.set(null);
                         published = true;
@@ -430,6 +562,7 @@ public class FileLockClusterView extends AbstractCamelClusterView {
                 releaseFileLock(newLock);
                 closeFile(newLockFile);
                 closeFile(newDataFile);
+                unregisterLockPath(key);
             }
         }
         return published;
@@ -501,12 +634,115 @@ public class FileLockClusterView extends AbstractCamelClusterView {
     }
 
     RandomAccessFile createRandomAccessFile(Path path) throws ExecutionException, TimeoutException {
+        if (path.equals(leaderLockPath)) {
+            LockFileOpen open = new LockFileOpen();
+            try {
+                return open.end(clusterTaskExecutor.run(ThrowingHelper.wrapAsSupplier(open)));
+            } finally {
+                // closes what the attempts opened if the executor gave up (no effect if the call already ended)
+                open.end(null);
+            }
+        }
         return clusterTaskExecutor.run(ThrowingHelper.wrapAsSupplier(new ThrowingSupplier<RandomAccessFile, Throwable>() {
             @Override
             public RandomAccessFile get() throws Throwable {
-                return new RandomAccessFile(path.toFile(), "rw");
+                return openFile(path);
             }
         }));
+    }
+
+    RandomAccessFile openFile(Path path) throws IOException {
+        return new RandomAccessFile(path.toFile(), "rw");
+    }
+
+    /**
+     * One open of the lock file by acquireLock. The cluster task executor runs it once per attempt, and an attempt that
+     * timed out keeps running. Every file an attempt opens is returned by {@link #end} or closed: by end if the attempt
+     * finished before the call ended, otherwise as soon as it is opened (see lateLockFileOpens).
+     */
+    private final class LockFileOpen implements ThrowingSupplier<RandomAccessFile, Throwable> {
+        // guarded by stateLock
+        private final List<RandomAccessFile> opened = new ArrayList<>();
+        private int running;
+        private boolean ended;
+
+        @Override
+        public RandomAccessFile get() throws Throwable {
+            stateLock.lock();
+            try {
+                if (ended) {
+                    // an attempt that only starts after the call ended
+                    return null;
+                }
+                running++;
+            } finally {
+                stateLock.unlock();
+            }
+            RandomAccessFile file = null;
+            try {
+                file = openFile(leaderLockPath);
+                return file;
+            } finally {
+                attemptEnded(file);
+            }
+        }
+
+        private void attemptEnded(RandomAccessFile file) {
+            boolean late;
+            stateLock.lock();
+            try {
+                running--;
+                late = ended;
+                if (!late && file != null) {
+                    opened.add(file);
+                }
+            } finally {
+                stateLock.unlock();
+            }
+            if (late) {
+                // this view has not tried the lock since the call ended, and no other view of the JVM has, as the key
+                // is still registered: closing the file releases no lock
+                closeFile(file);
+                lateLockFileOpenEnded();
+            }
+        }
+
+        /**
+         * Ends the call with the file the executor returned. Returns that file, or null if an attempt is still running:
+         * the lock must not be tried then, as closing the file of that attempt later would release it. Closes the other
+         * files the attempts opened.
+         */
+        RandomAccessFile end(RandomAccessFile result) {
+            List<RandomAccessFile> files;
+            boolean stillRunning;
+            stateLock.lock();
+            try {
+                if (ended) {
+                    return null;
+                }
+                ended = true;
+                stillRunning = running > 0;
+                lateLockFileOpens += running;
+                files = new ArrayList<>(opened);
+                opened.clear();
+            } finally {
+                stateLock.unlock();
+            }
+            RandomAccessFile file = stillRunning ? null : result;
+            for (RandomAccessFile f : files) {
+                if (f != file) {
+                    closeFile(f);
+                }
+            }
+            if (stillRunning) {
+                // logged once per wait (acquireLock does not open the lock file again until the wait ended), at WARN
+                // as the wait lasts until the JVM restarts if the open never returns
+                LOGGER.warn(
+                        "An open of lock file {} timed out and is still running. This JVM does not try the lock until the open ends; on a hung mount that takes a JVM restart. If every open is this slow, raise clusterDataTaskTimeout (cluster-member-id={})",
+                        leaderLockPath, localMember.getUuid());
+            }
+            return file;
+        }
     }
 
     FileLockClusterLeaderInfo readClusterLeaderInfo() throws Exception {

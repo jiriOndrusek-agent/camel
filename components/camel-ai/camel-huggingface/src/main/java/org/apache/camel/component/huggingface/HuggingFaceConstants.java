@@ -16,11 +16,15 @@
  */
 package org.apache.camel.component.huggingface;
 
+import org.apache.camel.Exchange;
 import org.apache.camel.spi.Metadata;
 
 public interface HuggingFaceConstants {
 
-    @Metadata(description = "The output from the model", javaType = "String")
+    @Metadata(description = "The result of the task, which the producer sets. It is the raw JSON for text-classification,"
+                            + " sentence-embeddings and zero-shot-classification with autoSelect=false, the PNG bytes for"
+                            + " text-to-image, the DJL Audio for text-to-speech, and else the same text as the body.",
+              javaType = "String")
     String OUTPUT = "CamelHuggingFaceOutput";
 
     @Metadata(label = "producer",
@@ -29,5 +33,18 @@ public interface HuggingFaceConstants {
                             + " memoryIdHeader option.",
               javaType = "Boolean")
     String CLEAR_HISTORY = "CamelChatClearHistory";
+
+    @Metadata(label = "producer",
+              description = "For the chat task, the memory id of the conversation: each memory id has its own chat"
+                            + " history. Read from the header that the memoryIdHeader option names, which is this one by"
+                            + " default; a message without it uses the memory id default.",
+              javaType = "String")
+    String MEMORY_ID = "CamelChatMemoryId";
+
+    @Metadata(label = "producer",
+              description = "The content type of the result. The text-to-image task sets it to image/png, and the"
+                            + " text-to-speech task removes it, as its body is a DJL Audio and not encoded audio bytes.",
+              javaType = "String")
+    String CONTENT_TYPE = Exchange.CONTENT_TYPE;
 
 }

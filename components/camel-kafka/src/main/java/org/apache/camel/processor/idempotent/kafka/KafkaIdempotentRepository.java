@@ -16,9 +16,14 @@
  */
 package org.apache.camel.processor.idempotent.kafka;
 
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantLock;
 
 import org.apache.camel.CamelContext;
 import org.apache.camel.CamelContextAware;
@@ -32,6 +37,7 @@ import org.apache.camel.support.service.ServiceSupport;
 import org.apache.camel.util.ObjectHelper;
 import org.apache.camel.util.StringHelper;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
+import org.apache.kafka.clients.producer.RecordMetadata;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.apache.kafka.common.serialization.StringSerializer;
 import org.slf4j.Logger;
@@ -50,9 +56,8 @@ import org.slf4j.LoggerFactory;
  * must be placed in the Camel registry.
  */
 @Metadata(label = "bean",
-          description = "Idempotent repository that uses Kafka to store message ids. Uses a local cache of previously seen Message IDs."
-                        + " The topic used must be unique per logical repository (i.e. two routes de-duplicate using different repositories, and different topics)"
-                        + " On startup, the instance consumes the full content of the topic, rebuilding the cache to the latest state.",
+          description = "Idempotent repository that keeps the message ids in a local cache, shared with the other instances"
+                        + " through a Kafka topic that each instance reads in full on startup.",
           annotations = { "interfaceName=org.apache.camel.spi.IdempotentRepository" })
 @Configurer(metadataOnly = true)
 @ManagedResource(description = "Kafka IdempotentRepository")
@@ -68,35 +73,50 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     // internal properties
     private Map<String, Object> cache;
     private KafkaChangelog<String> changelog;
+    // the writes of this instance that the poller has not read back from the topic yet, by key: an older record of the
+    // key that the poller reads after the local change must not undo it. At most maxCacheSize writes are kept, in case
+    // the poller never reads a record back (a partition added after the start is not read)
+    private final Map<String, LocalWrite> localWrites = new LinkedHashMap<>() {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, LocalWrite> eldest) {
+            return size() > maxCacheSize && !eldest.getValue().sending;
+        }
+    };
+    // guards the local changes of the cache against the records applied by the poller, never held while sending
+    private final Lock lock = new ReentrantLock();
 
+    @Metadata(description = "Properties to configure the Kafka producer. When set, overrides bootstrapServers for the"
+                            + " producer; must include bootstrap.servers. Use bootstrapServers for simple setups.",
+              label = "advanced", javaType = "java.util.Properties")
     private Properties producerConfig;
+    @Metadata(description = "Properties to configure the Kafka consumer. When set, overrides bootstrapServers and groupId"
+                            + " for the consumer; must include bootstrap.servers. Use bootstrapServers for simple setups.",
+              label = "advanced", javaType = "java.util.Properties")
     private Properties consumerConfig;
 
     // configurable
-    @Metadata(description = "Sets the name of the Kafka topic used by this idempotent repository."
-                            + " Each functionally-separate repository should use a different topic.",
+    @Metadata(description = "Name of the Kafka topic that holds the changes of the repository. Use a different topic for each"
+                            + " repository.",
               required = true)
     private String topic;
-    @Metadata(description = "The URL for the kafka brokers to use", required = true)
+    @Metadata(description = "The Kafka brokers to connect to, as a comma-separated list of host:port (bootstrap.servers). Not"
+                            + " used by the consumer or producer whose properties are set with consumerConfig or producerConfig.",
+              required = true)
     private String bootstrapServers;
-    @Metadata(description = "A string that uniquely identifies the group of consumer processes to which this consumer belongs. By setting the"
-                            + " same group id, multiple processes can indicate that they are all part of the same consumer group.")
+    @Metadata(description = "The group.id of the Kafka consumer. The consumer reads all the partitions of the topic and does not"
+                            + " commit offsets, so every instance reads the whole topic, whatever its group id. Not used when"
+                            + " consumerConfig is set.")
     private String groupId;
-    @Metadata(description = "Sets the maximum size of the local key cache. The value must be greater than 0.",
+    @Metadata(description = "Maximum number of message ids in the local LRU cache; an id evicted from the cache is no longer"
+                            + " detected as a duplicate. Must be greater than 0.",
               defaultValue = "" + DEFAULT_MAXIMUM_CACHE_SIZE)
     private int maxCacheSize = DEFAULT_MAXIMUM_CACHE_SIZE;
-    @Metadata(description = "Sets the poll duration of the Kafka consumer. The local caches are updated immediately; this value will affect"
-                            + " how far behind other peers in the cluster are, which are updating their caches from the topic, relative to the"
-                            + " idempotent consumer instance issued the cache action message. The default value of this is 100"
-                            + " If setting this value explicitly, be aware that there is a tradeoff between"
-                            + " the remote cache liveness and the volume of network traffic between this repository's consumer and the Kafka"
-                            + " brokers. The cache warmup process also depends on there being one poll that fetches nothing - this indicates that"
-                            + " the stream has been consumed up to the current point. If the poll duration is excessively long for the rate at"
-                            + " which messages are sent on the topic, there exists a possibility that the cache cannot be warmed up and will"
-                            + " operate in an inconsistent state relative to its peers until it catches up.",
+    @Metadata(description = "Maximum time in milliseconds that each poll of the Kafka consumer waits for records, both when the"
+                            + " topic is read on startup and when the changes of the other instances are read afterwards.",
               defaultValue = "" + DEFAULT_POLL_DURATION_MS)
     private int pollDurationMs = DEFAULT_POLL_DURATION_MS;
-    @Metadata(description = "Whether to sync on startup only, or to continue syncing while Camel is running.")
+    @Metadata(description = "Whether to read the topic only on startup. When disabled, a background thread keeps reading the"
+                            + " changes of the other instances while the repository runs.")
     private boolean startupOnly;
 
     enum CacheAction {
@@ -165,8 +185,7 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     }
 
     /**
-     * Sets the name of the Kafka topic used by this idempotent repository. Each functionally-separate repository should
-     * use a different topic.
+     * Name of the Kafka topic that holds the changes of the repository. Use a different topic for each repository.
      *
      * @param topic The topic name.
      */
@@ -192,7 +211,8 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     }
 
     /**
-     * Whether to sync on startup only, or to continue syncing while Camel is running.
+     * Whether to read the topic only on startup. When disabled, a background thread keeps reading the changes of the
+     * other instances while the repository runs.
      */
     public void setStartupOnly(boolean startupOnly) {
         this.startupOnly = startupOnly;
@@ -245,7 +265,8 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     }
 
     /**
-     * Sets the maximum size of the local key cache.
+     * Maximum number of message ids in the local LRU cache; an id evicted from the cache is no longer detected as a
+     * duplicate. Must be greater than 0.
      *
      * @param maxCacheSize The maximum key cache size.
      */
@@ -261,15 +282,8 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     }
 
     /**
-     * Sets the poll duration of the Kafka consumer. The local caches are updated immediately; this value will affect
-     * how far behind other peers in the cluster are, which are updating their caches from the topic, relative to the
-     * idempotent consumer instance issued the cache action message. The default value of this is
-     * {@link #DEFAULT_POLL_DURATION_MS}. If setting this value explicitly, be aware that there is a tradeoff between
-     * the remote cache liveness and the volume of network traffic between this repository's consumer and the Kafka
-     * brokers. The cache warmup process also depends on there being one poll that fetches nothing - this indicates that
-     * the stream has been consumed up to the current point. If the poll duration is excessively long for the rate at
-     * which messages are sent on the topic, there exists a possibility that the cache cannot be warmed up and will
-     * operate in an inconsistent state relative to its peers until it catches up.
+     * Maximum time in milliseconds that each poll of the Kafka consumer waits for records, both when the topic is read
+     * on startup and when the changes of the other instances are read afterwards.
      *
      * @param pollDurationMs The poll duration in milliseconds.
      */
@@ -282,8 +296,8 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     }
 
     /**
-     * A string that uniquely identifies the group of consumer processes to which this consumer belongs. By setting the
-     * same group id, multiple processes can indicate that they are all part of the same consumer group.
+     * The group.id of the Kafka consumer. The consumer reads all the partitions of the topic and does not commit
+     * offsets, so every instance reads the whole topic, whatever its group id. Not used when consumerConfig is set.
      */
     public void setGroupId(String groupId) {
         this.groupId = groupId;
@@ -320,11 +334,113 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
         if (changelog != null) {
             changelog.stop();
         }
+        lock.lock();
+        try {
+            localWrites.clear();
+        } finally {
+            lock.unlock();
+        }
         LOG.debug("Stopped KafkaIdempotentRepository. Cache counter: {}", cacheCounter.get());
     }
 
     private void addToCache(ConsumerRecord<String, String> consumerRecord) {
         cacheCounter.incrementAndGet();
+        lock.lock();
+        try {
+            String key = consumerRecord.key();
+            LocalWrite write = key != null ? localWrites.get(key) : null;
+            if (write != null) {
+                if (write.sending) {
+                    // the record cannot be ordered against the write yet: decided once its offset is known
+                    write.held.add(consumerRecord);
+                    return;
+                }
+                if (!isAfter(key, write, consumerRecord)) {
+                    return;
+                }
+            }
+            applyRecord(consumerRecord);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Starts a write of this instance to the topic, called under the lock together with the change of the local cache.
+     */
+    private LocalWrite startWrite(String key) {
+        if (startupOnly) {
+            // no record is applied after the start, so none can undo the write
+            return null;
+        }
+        LocalWrite write = new LocalWrite();
+        LocalWrite previous = localWrites.put(key, write);
+        if (previous != null && previous.sending) {
+            // the records held by an earlier write of the key that is still sent are decided by this later write
+            write.held.addAll(previous.held);
+            previous.held.clear();
+        }
+        return write;
+    }
+
+    /**
+     * Completes a write of this instance, and decides the records of its key that the poller read while it was sent.
+     *
+     * @param metadata the partition and offset of the record, or null when the send failed
+     */
+    private void completeWrite(String key, LocalWrite write, RecordMetadata metadata) {
+        if (write == null) {
+            return;
+        }
+        lock.lock();
+        try {
+            write.sending = false;
+            if (localWrites.get(key) != write) {
+                // a later write of the key took over the held records
+                return;
+            }
+            if (metadata == null || !metadata.hasOffset()) {
+                // the records cannot be ordered against the write: apply them as they come
+                localWrites.remove(key);
+                write.held.forEach(this::applyRecord);
+            } else {
+                write.partition = metadata.partition();
+                write.offset = metadata.offset();
+                for (ConsumerRecord<String, String> consumerRecord : write.held) {
+                    if (isAfter(key, write, consumerRecord)) {
+                        applyRecord(consumerRecord);
+                    }
+                }
+            }
+            write.held.clear();
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    /**
+     * Whether the record of the key was written after the given write of this instance, so it is applied. A record
+     * written before it, or the record of the write itself, would undo the local change, and is skipped.
+     */
+    private boolean isAfter(String key, LocalWrite write, ConsumerRecord<String, String> consumerRecord) {
+        if (consumerRecord.partition() != write.partition) {
+            // records of different partitions cannot be ordered (the docs recommend a topic with one partition)
+            return true;
+        }
+        if (consumerRecord.offset() == write.offset) {
+            // the record of the write is read back: the later records of the key are applied
+            localWrites.remove(key, write);
+            return false;
+        }
+        if (consumerRecord.offset() < write.offset) {
+            LOG.debug("Skipping record of messageId:{} at offset:{} written before the local change at offset:{}",
+                    key, consumerRecord.offset(), write.offset);
+            return false;
+        }
+        return true;
+    }
+
+    private void applyRecord(ConsumerRecord<String, String> consumerRecord) {
         String value = consumerRecord.value();
         String messageId = consumerRecord.key();
         // a record without a value (a tombstone) or an add or remove without a key is not written by this repository:
@@ -361,22 +477,37 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     public boolean add(String key) {
         // the poller stores key -> key for an add of a peer, so roll back only the value put by this call
         Object token = new Object();
-        if (cache.putIfAbsent(key, token) != null) {
-            return false;
-        }
+        LocalWrite write;
+        lock.lock();
         try {
-            broadcastAction(key, CacheAction.add);
-            return true;
+            if (cache.putIfAbsent(key, token) != null) {
+                return false;
+            }
+            write = startWrite(key);
+        } finally {
+            lock.unlock();
+        }
+        RecordMetadata metadata;
+        try {
+            metadata = broadcastAction(key, CacheAction.add);
         } catch (Exception e) {
-            cache.remove(key, token);
+            lock.lock();
+            try {
+                cache.remove(key, token);
+                completeWrite(key, write, null);
+            } finally {
+                lock.unlock();
+            }
             throw e;
         }
+        completeWrite(key, write, metadata);
+        return true;
     }
 
-    private void broadcastAction(String key, CacheAction action) {
+    private RecordMetadata broadcastAction(String key, CacheAction action) {
         LOG.debug("Broadcasting action:{} for key:{}", action, key);
         ObjectHelper.notNull(changelog, "changelog");
-        changelog.send(key, action.toString());
+        return changelog.send(key, action.toString());
     }
 
     @Override
@@ -391,8 +522,20 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
         // update the local cache and broadcast the removal on the topic, which
         // will be reflected
         // at a later point in any peers
-        cache.remove(key);
-        broadcastAction(key, CacheAction.remove);
+        LocalWrite write;
+        lock.lock();
+        try {
+            cache.remove(key);
+            write = startWrite(key);
+        } finally {
+            lock.unlock();
+        }
+        RecordMetadata metadata = null;
+        try {
+            metadata = broadcastAction(key, CacheAction.remove);
+        } finally {
+            completeWrite(key, write, metadata);
+        }
         return true;
     }
 
@@ -403,7 +546,12 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
 
     @Override
     public void clear() {
-        cache.clear();
+        lock.lock();
+        try {
+            cache.clear();
+        } finally {
+            lock.unlock();
+        }
         broadcastAction(null, CacheAction.clear);
     }
 
@@ -415,5 +563,16 @@ public class KafkaIdempotentRepository extends ServiceSupport implements Idempot
     @ManagedOperation(description = "Number of elements currently in the cache")
     public long getCacheSize() {
         return cache != null ? cache.size() : 0;
+    }
+
+    /**
+     * A write of this instance to the topic that the background poller has not read back yet.
+     */
+    private static final class LocalWrite {
+        private boolean sending = true;
+        private int partition = -1;
+        private long offset = -1;
+        // the records of the key that the poller read while the write was sent
+        private final List<ConsumerRecord<String, String>> held = new ArrayList<>();
     }
 }

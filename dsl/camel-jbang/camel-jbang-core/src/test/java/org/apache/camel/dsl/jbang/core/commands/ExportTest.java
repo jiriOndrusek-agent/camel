@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
 
+import org.apache.camel.dsl.jbang.core.common.CliExitCode;
 import org.apache.camel.dsl.jbang.core.common.CommandLineTestHelper;
 import org.apache.camel.dsl.jbang.run.common.RuntimeType;
 import org.apache.camel.util.FileUtil;
@@ -42,6 +43,35 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ExportTest extends ExportBaseTestSupport {
 
     private static final Logger LOG = LoggerFactory.getLogger(ExportTest.class);
+
+    @Test
+    void shouldFailWithFileNotFoundWhenWildcardMatchesNothing() throws Exception {
+        Path empty = Files.createDirectories(workingDir.toPath().resolve("empty"));
+        // a fixed-size list, as the CLI never expands a wildcard that matches nothing
+        Export command = exportWithPrinter(List.of(empty + "/*"));
+
+        assertThat(command.doCall()).isEqualTo(CliExitCode.FILE_NOT_FOUND);
+        assertThat(printer.getStderr()).contains("No file matches: " + empty + "/*");
+        assertThat(printer.getStderr()).doesNotContain("File not found");
+    }
+
+    @Test
+    void shouldFailWithFileNotFoundOnEmptyDirectory() throws Exception {
+        Path empty = Files.createDirectories(workingDir.toPath().resolve("empty"));
+        Export command = exportWithPrinter(List.of(empty.toString()));
+
+        assertThat(command.doCall()).isEqualTo(CliExitCode.FILE_NOT_FOUND);
+        assertThat(printer.getStderr()).contains("No files found in directory: " + empty);
+        assertThat(printer.getStderr()).doesNotContain("File not found");
+    }
+
+    private Export exportWithPrinter(List<String> files) {
+        Export command = new CamelJBangMain().withPrinter(printer).command(new Export());
+        CommandLineTestHelper.parse(command, "--gav=examples:route:1.0.0", "--dir=" + workingDir, "--quiet",
+                "--runtime=main");
+        command.files = files;
+        return command;
+    }
 
     @ParameterizedTest
     @MethodSource("runtimeProvider")
@@ -372,6 +402,57 @@ class ExportTest extends ExportBaseTestSupport {
         Assertions.assertTrue(new File(workingDir, "readme.md").exists(), "Missing readme.md");
         // AGENTS.md
         Assertions.assertTrue(new File(workingDir, "AGENTS.md").exists(), "Missing AGENTS.md");
+    }
+
+    @Test
+    void shouldExportSpringBootOlderVersionUsesJUnit5Artifact() throws Exception {
+        // CAMEL-27767: with --camel-spring-boot-version < 4.19.0, the generated pom must use
+        // camel-test-spring-junit5 (managed by the BOM) instead of camel-test-spring-junit6.
+        Export command = createCommand(RuntimeType.springBoot,
+                new String[] { "classpath:route.yaml" },
+                "--gav=examples:route:1.0.0",
+                "--camel-version=" + RELEASED_CAMEL_VERSION,
+                "--spring-boot-version=3.5.0",
+                "--camel-spring-boot-version=4.18.1",
+                "--dir=" + workingDir, "--quiet");
+        int exit = command.doCall();
+
+        Assertions.assertEquals(0, exit);
+        Model model = readMavenModel();
+        assertThat(model.getDependencies())
+                .as("camel-test-spring-junit5 must be used for camel-spring-boot-bom < 4.19.0")
+                .anySatisfy(dep -> {
+                    assertThat(dep.getGroupId()).isEqualTo("org.apache.camel");
+                    assertThat(dep.getArtifactId()).isEqualTo("camel-test-spring-junit5");
+                    assertThat(dep.getVersion())
+                            .as("version must be managed by BOM (no explicit version)")
+                            .isNull();
+                });
+    }
+
+    @Test
+    void shouldExportSpringBootNewerVersionUsesJUnit6Artifact() throws Exception {
+        // CAMEL-27767: with --camel-spring-boot-version >= 4.19.0, the generated pom must use
+        // camel-test-spring-junit6 (managed by the BOM).
+        Export command = createCommand(RuntimeType.springBoot,
+                new String[] { "classpath:route.yaml" },
+                "--gav=examples:route:1.0.0",
+                "--camel-version=" + RELEASED_CAMEL_VERSION,
+                "--camel-spring-boot-version=4.19.0",
+                "--dir=" + workingDir, "--quiet");
+        int exit = command.doCall();
+
+        Assertions.assertEquals(0, exit);
+        Model model = readMavenModel();
+        assertThat(model.getDependencies())
+                .as("camel-test-spring-junit6 must be used for camel-spring-boot-bom >= 4.19.0")
+                .anySatisfy(dep -> {
+                    assertThat(dep.getGroupId()).isEqualTo("org.apache.camel");
+                    assertThat(dep.getArtifactId()).isEqualTo("camel-test-spring-junit6");
+                    assertThat(dep.getVersion())
+                            .as("version must be managed by BOM (no explicit version)")
+                            .isNull();
+                });
     }
 
     @ParameterizedTest

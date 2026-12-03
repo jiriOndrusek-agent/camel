@@ -2,7 +2,7 @@
 :doctitle: LangChain4j Agent
 :shortname: langchain4j-agent
 :artifactid: camel-langchain4j-agent
-:description: LangChain4j Agent component
+:description: Send a message to an AI agent of LangChain4j, which can call Camel routes and MCP servers as tools, and return its answer.
 :since: 4.14
 :supportlevel: Preview
 :tabs-sync-option:
@@ -125,10 +125,18 @@ The langchain4j-agent component accepts a pre-built `Agent` or `ChatModel` bean 
 ._Java-only: programmatic `ChatModel` bean registration with `OAuthHelper`_
 [source,java]
 ----
-String token = OAuthHelper.resolveOAuthToken(getContext(), "azure");
+CamelContext context = getContext();
+String profile = "azure";
 
 ChatModel chatModel = OpenAiChatModel.builder()
-        .apiKey(token)
+        .customHeaders(() -> {
+            try {
+                String token = OAuthHelper.resolveOAuthToken(context, profile);
+                return Map.of("Authorization", "Bearer " + token);
+            } catch (Exception e) {
+                throw new RuntimeException("Failed to resolve OAuth token for profile: " + profile, e);
+            }
+        })
         .modelName("gpt-4")
         .build();
 
@@ -219,7 +227,7 @@ Agents are configured using the `AgentConfiguration` class which provides a flue
 | `withHallucinatedToolNameStrategy(...)` | Handles requests for tool names that do not exist (for example a hallucinated `task_complete` tool)
 | `withToolExecutionErrorHandler(...)` | Converts tool execution exceptions into tool result messages for the LLM
 | `withToolArgumentsErrorHandler(...)` | Handles invalid or unparsable tool arguments
-| `withCompensateOnToolErrors(Boolean)` | Sends tool errors back to the LLM so it can recover instead of failing the exchange
+| `withCompensateOnToolErrors(Boolean)` | Enables compensation when tool execution fails, invoking a corresponding method annotated with `@CompensateFor` using `CompensationReason.TOOL_EXECUTION_FAILED`
 | `withExecuteToolsConcurrently()` / `withExecuteToolsConcurrently(Executor)` | Runs multiple tool calls from one LLM turn in parallel
 |===
 

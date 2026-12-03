@@ -16,6 +16,8 @@
  */
 package org.apache.camel.component.langchain4j.agent;
 
+import org.apache.camel.util.StringHelper;
+
 final class ToolsTagsHelper {
     private ToolsTagsHelper() {
     }
@@ -23,10 +25,10 @@ final class ToolsTagsHelper {
     /**
      * Split the list of tags
      *
-     * @param  tagList
-     * @return
+     * @param  tagList the comma-separated list of tags
+     * @return         an array of trimmed, non-empty, distinct tag strings; never {@code null}
      */
     public static String[] splitTags(String tagList) {
-        return tagList.split(",");
+        return StringHelper.splitCommaSeparatedDistinct(tagList).toArray(String[]::new);
     }
 }

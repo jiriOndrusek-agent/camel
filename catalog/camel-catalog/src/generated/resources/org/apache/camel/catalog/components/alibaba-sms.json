@@ -11,7 +11,7 @@
     "supportLevel": "Preview",
     "groupId": "org.apache.camel",
     "artifactId": "camel-alibaba-sms",
-    "version": "4.24.0-SNAPSHOT",
+    "version": "4.25.0-SNAPSHOT",
     "scheme": "alibaba-sms",
     "extendsScheme": "",
     "syntax": "alibaba-sms:operation",
@@ -30,7 +30,7 @@
     "healthCheckProducerEnabled": { "index": 3, "kind": "property", "displayName": "Health Check Producer Enabled", "group": "health", "label": "health", "required": false, "type": "boolean", "javaType": "boolean", "deprecated": false, "autowired": false, "secret": false, "defaultValue": true, "description": "Used for enabling or disabling all producer based health checks from this component. Notice: Camel has by default disabled all producer based health-checks. You can turn on producer checks globally by setting camel.health.producersEnabled=true." }
   },
   "headers": {
-    "CamelAlibabaSmsOperation": { "index": 0, "kind": "header", "displayName": "", "group": "producer", "label": "producer", "required": false, "javaType": "String", "deprecated": false, "autowired": false, "secret": false, "description": "The operation that the producer performs. This header replaces the operation option. If this header is not set, an exchange property of the same name replaces the operation option.", "constantName": "org.apache.camel.component.alibaba.sms.constants.SMSHeaders#OPERATION" },
+    "CamelAlibabaSmsOperation": { "index": 0, "kind": "header", "displayName": "", "group": "producer", "label": "producer", "required": false, "javaType": "String", "enum": [ "sendSms" ], "deprecated": false, "autowired": false, "secret": false, "description": "The operation that the producer performs. This header replaces the operation option. If this header is not set, an exchange property of the same name replaces the operation option.", "constantName": "org.apache.camel.component.alibaba.sms.constants.SMSHeaders#OPERATION" },
     "CamelAlibabaSmsPhoneNumbers": { "index": 1, "kind": "header", "displayName": "", "group": "producer", "label": "producer", "required": false, "javaType": "String", "deprecated": false, "autowired": false, "secret": false, "description": "The phone numbers of the recipients, which are separated by commas. Short Message Service accepts at most 1000 phone numbers. This header replaces the phoneNumbers option. If this header is not set, an exchange property of the same name replaces the phoneNumbers option.", "constantName": "org.apache.camel.component.alibaba.sms.constants.SMSHeaders#PHONE_NUMBERS" },
     "CamelAlibabaSmsSignName": { "index": 2, "kind": "header", "displayName": "", "group": "producer", "label": "producer", "required": false, "javaType": "String", "deprecated": false, "autowired": false, "secret": false, "description": "The sign name of the SMS message. The value must be an approved sign name. This header replaces the signName option. If this header is not set, an exchange property of the same name replaces the signName option.", "constantName": "org.apache.camel.component.alibaba.sms.constants.SMSHeaders#SIGN_NAME" },
     "CamelAlibabaSmsTemplateCode": { "index": 3, "kind": "header", "displayName": "", "group": "producer", "label": "producer", "required": false, "javaType": "String", "deprecated": false, "autowired": false, "secret": false, "description": "The template code of the SMS message. The value must be the code of an approved template. This header replaces the templateCode option. If this header is not set, an exchange property of the same name replaces the templateCode option.", "constantName": "org.apache.camel.component.alibaba.sms.constants.SMSHeaders#TEMPLATE_CODE" },
@@ -39,8 +39,8 @@
     "CamelAlibabaSmsRequestId": { "index": 6, "kind": "header", "displayName": "", "group": "producer", "label": "producer", "required": false, "javaType": "String", "deprecated": false, "autowired": false, "secret": false, "description": "The request ID that Short Message Service returns in the response to the operation. The producer sets it, unless the exchange fails.", "constantName": "org.apache.camel.component.alibaba.sms.constants.SMSHeaders#REQUEST_ID" }
   },
   "bodyTypes": {
-    "producerIn": { "carriers": [ "any" ], "description": "Not used: sendSms takes the phone numbers, sign name, template code and template parameters from options or headers, such as CamelAlibabaSmsTemplateParam" },
-    "producerOut": { "carriers": [ "map" ], "description": "A Map of the response: the statusCode, and the code, message, bizId and requestId the service returns" }
+    "producerIn": { "carriers": [ "any" ], "description": "Not used: sendSms takes the phone numbers, sign name, template code, template parameters and external transaction ID from options, from headers such as CamelAlibabaSmsTemplateParam, or from exchange properties of the same names" },
+    "producerOut": { "carriers": [ "map" ], "description": "A Map of the response: the statusCode, and the code, message, bizId and requestId the service returns. The producer fails the exchange with a com.aliyun.tea.TeaException for a Code other than OK, or none" }
   },
   "properties": {
     "operation": { "index": 0, "kind": "path", "displayName": "Operation", "group": "producer", "label": "producer", "required": true, "type": "enum", "javaType": "java.lang.String", "enum": [ "sendSms" ], "deprecated": false, "autowired": false, "secret": false, "description": "The operation that the producer performs. The CamelAlibabaSmsOperation header replaces this option for a request that the producer sends. If that header is not set, an exchange property of the same name replaces this option." },

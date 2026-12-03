@@ -24,13 +24,14 @@ import org.apache.camel.spi.BodyTypes;
 import org.apache.camel.spi.UriEndpoint;
 
 /**
- * Messaging with AMQP protocol using Apache Qpid Client.
+ * Send and receive messages over AMQP 1.0 with the Apache Qpid JMS client.
  *
  * This class extends JmsEndpoint because it uses Apache Qpid JMS-compatible client for performing the AMQP
  * connectivity.
  */
 @UriEndpoint(firstVersion = "1.2.0", scheme = "amqp", extendsScheme = "jms", title = "AMQP",
-             syntax = "amqp:destinationType:destinationName", category = { Category.MESSAGING })
+             syntax = "amqp:destinationType:destinationName", category = { Category.MESSAGING },
+             headersClass = AMQPConstants.class)
 @BodyTypes(consumerOut = @BodyType(value = { Carrier.TEXT, Carrier.BYTES, Carrier.MAP, Carrier.STREAM, Carrier.NULL },
                                    dependsOn = { "messageConverter", "transferExchange" },
                                    byOption = {

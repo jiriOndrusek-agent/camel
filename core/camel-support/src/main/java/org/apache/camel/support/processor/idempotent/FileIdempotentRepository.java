@@ -16,12 +16,22 @@
  */
 package org.apache.camel.support.processor.idempotent;
 
+import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
@@ -55,7 +65,8 @@ import org.slf4j.LoggerFactory;
  * file store and make room for newer entries.
  */
 @Metadata(label = "bean",
-          description = "A file based idempotent repository. Comes with 1st-level in-memory cache for fast check of the most frequently used keys.",
+          description = "Idempotent repository that stores the message ids in a file, one per line, with an in-memory LRU"
+                        + " cache of the most used ids for fast lookups.",
           annotations = { "interfaceName=org.apache.camel.spi.IdempotentRepository" })
 @Configurer(metadataOnly = true)
 @ManagedResource(description = "File based idempotent repository")
@@ -69,20 +80,22 @@ public class FileIdempotentRepository extends ServiceSupport implements Idempote
     private final Lock lock = new ReentrantLock();
     private final Lock cacheAndStoreLock = new ReentrantLock();
 
-    @Metadata(description = "The maximum size of the 1st-level in-memory cache", defaultValue = "1000")
+    @Metadata(description = "Maximum number of message ids in the in-memory LRU cache; an id that is not in the cache is looked"
+                            + " up in the file. 0 or a negative number uses 1000.",
+              defaultValue = "1000")
     private int cacheSize;
-    @Metadata(description = "File name of the repository (incl directory). Either fileName or fileStore must be set.")
+    @Metadata(description = "Path of the file that holds the message ids. Either fileName or fileStore must be set.")
     private String fileName;
-    @Metadata(description = "File of the repository (incl directory) as a java.io.File. Either fileName or fileStore must be"
-                            + " set.")
+    @Metadata(description = "The file that holds the message ids, as a java.io.File. Either fileName or fileStore must be set.")
     private File fileStore;
-    @Metadata(description = "The maximum file size for the file store in bytes. The default value is 32mb",
+    @Metadata(description = "Maximum size of the file in bytes; when an added id makes the file larger, the dropOldestFileStore"
+                            + " oldest ids are removed from it. 0 or a negative number means no limit.",
               defaultValue = "" + 32 * 1024 * 1000L)
     private long maxFileStoreSize = 32 * 1024 * 1000L; // 32mb store file
-    @Metadata(description = "Sets the number of oldest entries to drop from the file store when the maximum capacity is hit to reduce disk"
-                            + " space to allow room for new entries.",
+    @Metadata(description = "Number of the oldest message ids removed from the file when it grows larger than maxFileStoreSize.",
               defaultValue = "1000")
     private long dropOldestFileStore = 1000;
+    private boolean rewriteInPlaceLogged;
 
     public FileIdempotentRepository() {
     }
@@ -213,7 +226,15 @@ public class FileIdempotentRepository extends ServiceSupport implements Idempote
                     LOG.warn(
                             "Maximum capacity of file store: {} hit at {} bytes. Dropping {} oldest entries from the file store",
                             fileStore, maxFileStoreSize, dropOldestFileStore);
-                    trunkStore();
+                    try {
+                        trunkStore();
+                    } catch (RuntimeException e) {
+                        // the key is stored, so the add succeeded (failing it would take the retry of the message
+                        // for a duplicate): the oldest entries are dropped on the next add instead
+                        LOG.warn(
+                                "Cannot drop the oldest entries from the file store: {} due to: {}. Trying again on the next add.",
+                                fileStore, e.getMessage(), e);
+                    }
                 }
 
                 return true;
@@ -440,10 +461,9 @@ public class FileIdempotentRepository extends ServiceSupport implements Idempote
             if (!fileStore.exists()) {
                 FileUtil.createNewFile(fileStore);
             }
-            // append to store
+            // append to store (as a single write, so the key is not split from its delimiter)
             fos = new FileOutputStream(fileStore, true);
-            fos.write(key.getBytes());
-            fos.write(STORE_DELIMITER.getBytes());
+            fos.write((key + STORE_DELIMITER).getBytes());
         } catch (IOException e) {
             throw RuntimeCamelException.wrapRuntimeCamelException(e);
         } finally {
@@ -478,18 +498,7 @@ public class FileIdempotentRepository extends ServiceSupport implements Idempote
             if (found) {
                 // rewrite file
                 LOG.debug("Rewriting idempotent filestore: {} due to key: {} removed", fileStore, key);
-                FileOutputStream fos = null;
-                try {
-                    fos = new FileOutputStream(fileStore);
-                    for (String line : lines) {
-                        fos.write(line.getBytes());
-                        fos.write(STORE_DELIMITER.getBytes());
-                    }
-                } catch (IOException e) {
-                    throw RuntimeCamelException.wrapRuntimeCamelException(e);
-                } finally {
-                    IOHelper.close(fos, "Rewriting file idempotent repository", LOG);
-                }
+                rewriteStore(lines);
             }
         } finally {
             lock.unlock();
@@ -541,18 +550,7 @@ public class FileIdempotentRepository extends ServiceSupport implements Idempote
             if (!lines.isEmpty()) {
                 // rewrite file
                 LOG.debug("Rewriting idempotent filestore: {} with {} entries:", fileStore, lines.size());
-                FileOutputStream fos = null;
-                try {
-                    fos = new FileOutputStream(fileStore);
-                    for (String line : lines) {
-                        fos.write(line.getBytes());
-                        fos.write(STORE_DELIMITER.getBytes());
-                    }
-                } catch (IOException e) {
-                    throw RuntimeCamelException.wrapRuntimeCamelException(e);
-                } finally {
-                    IOHelper.close(fos, "Rewriting file idempotent repository", LOG);
-                }
+                rewriteStore(lines);
             } else {
                 // its a small file so recreate the file
                 LOG.debug("Clearing idempotent filestore: {}", fileStore);
@@ -560,6 +558,112 @@ public class FileIdempotentRepository extends ServiceSupport implements Idempote
             }
         } finally {
             lock.unlock();
+        }
+    }
+
+    /**
+     * Rewrites the file store with the given keys. The keys are written to a temporary file which then replaces the
+     * file store, so the file store is never left truncated or half written (such as when writing fails, or the JVM
+     * stops while writing). When the temporary file cannot be created or cannot replace the file store (such as a file
+     * store that is a single file mounted into a container), the file store is rewritten in place instead.
+     */
+    private void rewriteStore(List<String> keys) {
+        Path target = fileStore.toPath();
+        Path tmp;
+        try {
+            if (Files.exists(target)) {
+                // replace the real file of a symlinked store (so the link is kept, and the temporary file is on the
+                // same file system as the store)
+                target = target.toRealPath();
+            }
+            tmp = createTemporaryStore(target);
+        } catch (IOException e) {
+            rewriteStoreInPlace(target, keys, "a temporary file cannot be created next to it", e);
+            return;
+        }
+
+        boolean written = false;
+        try {
+            writeStore(tmp, keys);
+            written = true;
+        } finally {
+            if (!written) {
+                // the file store is unchanged
+                FileUtil.deleteFile(tmp.toFile());
+            }
+        }
+
+        try {
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            // a failed move leaves the file store unchanged
+            FileUtil.deleteFile(tmp.toFile());
+            rewriteStoreInPlace(target, keys, "a temporary file cannot replace it", e);
+        }
+    }
+
+    /**
+     * Creates the temporary file next to the file store, with the permissions of the file store (before the keys are
+     * written to it, so the keys are never readable with wider permissions than the file store)
+     */
+    private static Path createTemporaryStore(Path target) throws IOException {
+        Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+        Files.deleteIfExists(tmp);
+        boolean created = false;
+        try {
+            if (Files.exists(target) && Files.getFileAttributeView(target, PosixFileAttributeView.class) != null) {
+                Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(target);
+                Files.createFile(tmp, PosixFilePermissions.asFileAttribute(permissions));
+                created = true;
+                // the umask may have removed some of them
+                Files.setPosixFilePermissions(tmp, permissions);
+            } else {
+                Files.createFile(tmp);
+                created = true;
+            }
+            return tmp;
+        } catch (IOException e) {
+            if (created) {
+                FileUtil.deleteFile(tmp.toFile());
+            }
+            throw e;
+        }
+    }
+
+    private void rewriteStoreInPlace(Path target, List<String> keys, String reason, IOException cause) {
+        if (!rewriteInPlaceLogged) {
+            rewriteInPlaceLogged = true;
+            LOG.warn("Rewriting idempotent filestore: {} in place, as {} due to: {}. A JVM stop or an I/O error while"
+                     + " rewriting can lose entries of the filestore.",
+                    fileStore, reason, cause.getMessage(), cause);
+        } else {
+            LOG.debug("Rewriting idempotent filestore: {} in place, as {} due to: {}", fileStore, reason,
+                    cause.getMessage());
+        }
+        writeStore(target, keys);
+    }
+
+    private void writeStore(Path file, List<String> keys) {
+        try (FileOutputStream fos = new FileOutputStream(file.toFile());
+             OutputStream out = new BufferedOutputStream(fos)) {
+            writeKeys(out, keys);
+            out.flush();
+            fos.getFD().sync();
+        } catch (IOException e) {
+            throw RuntimeCamelException.wrapRuntimeCamelException(e);
+        }
+    }
+
+    /**
+     * Writes the keys, each followed by the delimiter, when the file store is rewritten
+     */
+    void writeKeys(OutputStream out, List<String> keys) throws IOException {
+        for (String key : keys) {
+            out.write((key + STORE_DELIMITER).getBytes());
         }
     }
 

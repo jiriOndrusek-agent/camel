@@ -82,11 +82,12 @@ public interface PlatformHttpComponentBuilderFactory {
     
         
         /**
-         * When Camel is complete processing the message, and the HTTP server is
-         * writing response. This option controls whether Camel should catch any
-         * failure during writing response and store this on the Exchange, which
-         * allows onCompletion/UnitOfWork to regard the Exchange as failed and
-         * have access to the caused exception from the HTTP server.
+         * Whether a failure of the HTTP server while it writes the response
+         * (such as the client closing the connection) is set as the exception
+         * of the exchange, so that onCompletion and the unit of work see the
+         * exchange as failed and can access the exception, as the default for
+         * the endpoints of this component. When false, the exchange completes
+         * without the exception.
          * 
          * The option is a: &lt;code&gt;boolean&lt;/code&gt; type.
          * 
@@ -102,8 +103,11 @@ public interface PlatformHttpComponentBuilderFactory {
         }
     
         /**
-         * The period in milliseconds after which the request should be timed
-         * out.
+         * The time in milliseconds after which a request that has no response
+         * yet is answered with HTTP status 503 (Service Unavailable), as the
+         * default for the endpoints of this component. The route is not
+         * stopped, and its reply is discarded. 0 (the default) means no
+         * timeout. (currently only supported by camel-platform-http-vertx).
          * 
          * The option is a: &lt;code&gt;long&lt;/code&gt; type.
          * 
@@ -143,6 +147,30 @@ public interface PlatformHttpComponentBuilderFactory {
     
         
         /**
+         * Whether the consumers route each request synchronously, as the
+         * default for the endpoints of this component. When true, the route
+         * runs on a thread of the Vert.x worker pool, which waits until the
+         * route is complete, so the size of the worker pool limits how many
+         * requests are routed at the same time. When false, the worker thread
+         * is free as soon as the route continues on another thread (such as an
+         * asynchronous producer). See the synchronous endpoint option.
+         * (currently only supported by camel-platform-http-vertx).
+         * 
+         * The option is a: &lt;code&gt;boolean&lt;/code&gt; type.
+         * 
+         * Default: false
+         * Group: consumer
+         * 
+         * @param synchronous the value to set
+         * @return the dsl builder
+         */
+        default PlatformHttpComponentBuilder synchronous(boolean synchronous) {
+            doSetProperty("synchronous", synchronous);
+            return this;
+        }
+    
+        
+        /**
          * Whether autowiring is enabled. This is used for automatic autowiring
          * options (the option must be marked as autowired) by looking up in the
          * registry to find if there is a single instance of matching type,
@@ -164,7 +192,10 @@ public interface PlatformHttpComponentBuilderFactory {
         }
     
         /**
-         * An HTTP Server engine implementation to serve the requests.
+         * The PlatformHttpEngine (the HTTP server implementation) that serves
+         * the requests of the endpoints. When not set, the bean named
+         * platform-http-engine in the registry is used, or else the engine
+         * found on the classpath, such as camel-platform-http-vertx.
          * 
          * The option is a:
          * &lt;code&gt;org.apache.camel.component.platform.http.spi.PlatformHttpEngine&lt;/code&gt; type.
@@ -215,6 +246,7 @@ public interface PlatformHttpComponentBuilderFactory {
             case "handleWriteResponseError": ((PlatformHttpComponent) component).setHandleWriteResponseError((boolean) value); return true;
             case "requestTimeout": ((PlatformHttpComponent) component).setRequestTimeout((long) value); return true;
             case "serverRequestValidation": ((PlatformHttpComponent) component).setServerRequestValidation((boolean) value); return true;
+            case "synchronous": ((PlatformHttpComponent) component).setSynchronous((boolean) value); return true;
             case "autowiredEnabled": ((PlatformHttpComponent) component).setAutowiredEnabled((boolean) value); return true;
             case "engine": ((PlatformHttpComponent) component).setEngine((org.apache.camel.component.platform.http.spi.PlatformHttpEngine) value); return true;
             case "headerFilterStrategy": ((PlatformHttpComponent) component).setHeaderFilterStrategy((org.apache.camel.spi.HeaderFilterStrategy) value); return true;

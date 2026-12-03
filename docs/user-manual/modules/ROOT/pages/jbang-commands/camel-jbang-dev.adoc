@@ -64,7 +64,7 @@ camel dev [options]
 | `--mcp-stdio` | Expose tagged ai-tool routes as MCP tools over process stdin/stdout for IDE subprocess integration (no HTTP port). Requires --mcp-tags or camel.server.mcp-tags. Logging and startup summaries are routed to stderr so stdout carries MCP protocol only. | false | boolean
 | `--mcp-tags` | Comma-separated ai-tool tags to expose on the ai-tool MCP server (maps to camel.server.mcp-tags). Use with --mcp-stdio or when camel.server.mcp-enabled is configured for HTTP transport. Not used by --mcp (dev/diagnostics MCP). |  | String
 | `--metrics` _(deprecated)_ | Deprecated: use --observe instead. Metrics (Micrometer and Prometheus) at /q/metrics on local HTTP server (port 8080 by default) | false | boolean
-| `--modeline` | Whether to support JBang style //DEPS to specify additional dependencies | true | boolean
+| `--modeline` | Whether to support JBang style //DEPS to specify additional dependencies (deprecated: use camel.jbang.dependencies in application.properties or --dep instead) | true | boolean
 | `--name` | The name of the Camel application. By default the name of the directory when running a whole directory (--source-dir, or a directory), else the name of the first file | CamelJBang | String
 | `--observe` | Enable observability services (health, metrics, dev console, and lightweight Camel-only tracing in the TUI Spans tab) | false | boolean
 | `--open-api` | Adds an OpenAPI spec from the given file (json or yaml file) |  | String
@@ -72,6 +72,7 @@ camel dev [options]
 | `--open-telemetry-agent-export` | Where to export OpenTelemetry Agent telemetry: tui (embedded receiver in TUI), otlp (external OTLP collector for traces), or observability (full stack with traces and logs). With otlp, start a trace backend first (e.g. 'camel infra run jaeger'). With observability, start the stack via 'camel infra run observability'. The value 'jaeger' is deprecated and works as an alias for 'otlp'. | tui | String
 | `--openapi-ui` | Swagger UI for REST OpenAPI at /q/openapi (OpenAPI document at /q/openapi.json; port 8080 by default) | false | boolean
 | `--package-scan-jars` | Whether to automatic package scan JARs for custom Spring or Quarkus beans making them available for Camel CLI | false | boolean
+| `--packaging` | Project packaging (jar or war; WAR requires --runtime=spring-boot) | jar | String
 | `--port` | Embeds a local HTTP server on this port (port 8080 by default; use 0 to dynamic assign a free random port number) |  | int
 | `--profile` | Profile to run (dev, test, prod). | dev | String
 | `--prompt` | Allow user to type in required parameters in prompt if not present in application | false | boolean

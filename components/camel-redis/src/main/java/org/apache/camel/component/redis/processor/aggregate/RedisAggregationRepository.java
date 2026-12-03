@@ -26,10 +26,12 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 import io.netty.buffer.ByteBuf;
+import io.netty.buffer.Unpooled;
 import org.apache.camel.CamelContext;
 import org.apache.camel.Exchange;
 import org.apache.camel.RuntimeCamelException;
@@ -52,6 +54,7 @@ import org.redisson.api.TransactionOptions;
 import org.redisson.client.codec.ByteArrayCodec;
 import org.redisson.client.codec.Codec;
 import org.redisson.client.codec.StringCodec;
+import org.redisson.client.handler.State;
 import org.redisson.client.protocol.Encoder;
 import org.redisson.codec.CompositeCodec;
 import org.redisson.config.Config;
@@ -68,7 +71,8 @@ import org.slf4j.LoggerFactory;
  * {@link #setCodec(Codec)}, which replaces the Java serialization and its filter.
  */
 @Metadata(label = "bean",
-          description = "Aggregation repository that uses Redis to store exchanges.",
+          description = "Aggregation repository that stores the exchanges being aggregated in a Redis hash (Redisson client),"
+                        + " and the completed exchanges in a second hash until they are confirmed.",
           annotations = { "interfaceName=org.apache.camel.spi.AggregationRepository" })
 @Configurer(metadataOnly = true)
 public class RedisAggregationRepository extends ServiceSupport
@@ -88,6 +92,8 @@ public class RedisAggregationRepository extends ServiceSupport
     private static final int SCAN_COUNT = 100;
 
     private RMap<String, Object> cache;
+    /** The active hash with the values as the bytes stored in Redis, for the optimistic compares. */
+    private RMap<String, Object> rawCache;
     private RMap<String, Object> persistedCache;
     private Codec mapCodec;
     /**
@@ -95,21 +101,29 @@ public class RedisAggregationRepository extends ServiceSupport
      */
     private final Set<String> unreadableExchangeIds = ConcurrentHashMap.newKeySet();
     private boolean shutdownRedisson;
+    /**
+     * Optimistic locking: the groups that {@link #get(CamelContext, String)} returned, each with its key and the value
+     * that was read from Redis, to compare the stored group with. A {@link WeakHashMap} compares its keys with
+     * {@code equals()}: the keys are the {@link DefaultExchange} instances that {@code get} creates, which do not
+     * override it, so an entry is found only for the same exchange instance. Weak, so a group that is never updated or
+     * removed does not stay.
+     */
+    private final Map<Exchange, ReadGroup> readGroups = Collections.synchronizedMap(new WeakHashMap<>());
+
+    private record ReadGroup(String key, byte[] value) {
+    }
 
     /**
      * Atomic Lua script for optimistic removal with recovery.
      *
      * <p>
-     * Implements compare-and-swap by comparing the current serialized exchange in the active map with the expected
-     * serialized holder. If they match, the script writes the holder to the recovery map and removes it from the active
-     * map atomically.
+     * Implements compare-and-swap by comparing the current value in the active map with the expected value, which is
+     * the value that {@link #get(CamelContext, String)} read. If they match, the script writes the given exchange (with
+     * the last aggregated message and the properties the aggregator set) to the recovery map and removes the group from
+     * the active map atomically.
      *
      * <p>
-     * Returns 1 on success and 0 if the active exchange does not match the expected holder.
-     *
-     * <p>
-     * The comparison uses serialized bytes. Therefore, the serialization must produce identical bytes for the same
-     * holder when storing and comparing it.
+     * Returns 1 on success and 0 if the active exchange does not match the expected value.
      *
      * <p>
      * The {@code HSET} into the recovery map is intentionally placed before the {@code HDEL} from the active map. Redis
@@ -124,40 +138,53 @@ public class RedisAggregationRepository extends ServiceSupport
                 return 0
             end
 
-            redis.call('HSET', KEYS[2], ARGV[3], current)
+            redis.call('HSET', KEYS[2], ARGV[3], ARGV[4])
             redis.call('HDEL', KEYS[1], ARGV[1])
 
             return 1
             """;
 
-    @Metadata(label = "advanced", description = "To use an existing Redis client to connect to Redis server")
+    @Metadata(label = "advanced",
+              description = "An existing Redisson client to connect to Redis with. When set, the endpoint option is not used.")
     private RedissonClient redisson;
-    @Metadata(description = "URL to remote Redis server", required = true)
+    @Metadata(description = "Address of a single Redis server, as host:port (the repository adds the redis:// scheme). Not used"
+                            + " when redisson is set.",
+              required = true)
     private String endpoint;
-    @Metadata(description = "Name of cache to use. On Redis Cluster with optimistic and useRecovery, "
-                            + "this cache and the persistence cache must hash to the same slot. "
-                            + "For example, use orders:{aggregation}.",
+    @Metadata(description = "Name of the Redis hash that holds the exchanges being aggregated, by correlation key. On Redis"
+                            + " Cluster with optimistic and useRecovery, it must hash to the same slot as persistenceMapName, for"
+                            + " example orders:{aggregation}.",
               required = true)
     private String mapName;
 
     @Metadata(label = "advanced",
-              description = "Name of cache to use for completed exchanges. On Redis Cluster with optimistic "
-                            + "and useRecovery, this cache and the active cache must hash to the same slot.")
+              description = "Name of the Redis hash that holds the completed exchanges until they are confirmed (used for"
+                            + " recovery). Default is the mapName with the suffix -completed. On Redis Cluster with optimistic and"
+                            + " useRecovery, it must hash to the same slot as mapName.")
     private String persistenceMapName;
-    @Metadata(description = "Whether optimistic locking is in use")
+    @Metadata(description = "Whether to use optimistic locking: a group is only updated when no other update changed it since it"
+                            + " was read, otherwise the aggregator retries. Set it to the same value as the optimisticLocking"
+                            + " option of the Aggregate EIP, as the repository supports only the mode it is set to.")
     private boolean optimistic;
-    @Metadata(description = "Whether or not recovery is enabled", defaultValue = "true")
+    @Metadata(description = "Whether the aggregator recovers the completed exchanges whose processing failed or was never"
+                            + " confirmed: they are kept in the repository until confirmed, and a background task sends them again.",
+              defaultValue = "true")
     private boolean useRecovery = true;
-    @Metadata(description = "Sets an optional dead letter channel which exhausted recovered Exchange should be send to.")
+    @Metadata(description = "Endpoint URI that a recovered exchange is sent to once it has failed maximumRedeliveries recovery"
+                            + " attempts; it is then confirmed and not recovered again.")
     private String deadLetterUri;
-    @Metadata(description = "Sets the interval between recovery scans", defaultValue = "5000")
+    @Metadata(description = "Interval in milliseconds between the background scans for completed exchanges to recover. Must be a"
+                            + " positive number when useRecovery is enabled.",
+              defaultValue = "5000")
     private long recoveryInterval = 5000;
-    @Metadata(description = "Sets an optional limit of the number of redelivery attempt of recovered Exchange should be attempted, before its exhausted."
-                            + " When this limit is hit, then the Exchange is moved to the dead letter channel.",
+    @Metadata(description = "Maximum number of recovery attempts of a completed exchange, after which it is sent to the"
+                            + " deadLetterUri. Must be a positive number when deadLetterUri is set; 0 means no limit.",
               defaultValue = "3")
     private int maximumRedeliveries = 3;
     @Metadata(label = "advanced", security = "insecure:serialization",
-              description = "Whether headers on the Exchange that are Java objects and Serializable should be included and saved to the repository")
+              description = "Whether to also store the headers, exchange properties and variables whose values are other"
+                            + " Serializable Java objects. By default only values of simple types such as String, numbers, Boolean"
+                            + " and Date are stored, and the others are left out.")
     private boolean allowSerializedHeaders;
     @Metadata(label = "advanced,security",
               description = "Sets an ObjectInputFilter pattern (jdk.serialFilter syntax) applied when deserializing"
@@ -222,9 +249,9 @@ public class RedisAggregationRepository extends ServiceSupport
                 throw new OptimisticLockingException();
             }
         } else {
-            Object oldHolder = marshallHolder(oldExchange);
-            Object newHolder = marshallHolder(newExchange);
-            if (!cache.replace(key, oldHolder, newHolder)) {
+            byte[] oldValue = readValue(key, oldExchange);
+            byte[] newValue = encodeValue(marshallHolder(newExchange));
+            if (!rawCache.replace(key, oldValue, newValue)) {
                 LOG.warn(
                         "Optimistic locking failed for exchange with key {}: RMap#replace returned no Exchanges, while it's expected to replace one",
                         key);
@@ -383,9 +410,51 @@ public class RedisAggregationRepository extends ServiceSupport
         return maximumRedeliveries;
     }
 
+    /**
+     * Gets the group of the correlation key.
+     * <p>
+     * With optimistic locking, {@link #add(CamelContext, String, Exchange, Exchange)} and
+     * {@link #remove(CamelContext, String, Exchange)} compare the stored group with the bytes that this method read
+     * from Redis, not with the exchange they are given serialized again: the Aggregate EIP sets properties on the group
+     * before it removes it, and an aggregation strategy may change the group and return it. With a
+     * {@link #setCodec(Codec) codec} too, the bytes are read as they are stored and kept for the compare, and the
+     * exchange is made of the value that the codec decodes from them: a codec does not always encode a decoded value to
+     * the same bytes (the order of a {@code HashSet} body can change, for example).
+     */
     @Override
     public Exchange get(CamelContext camelContext, String key) {
-        return unmarshallExchange(camelContext, mapName, key, cache.get(key));
+        if (!optimistic) {
+            return unmarshallExchange(camelContext, mapName, key, cache.get(key));
+        }
+        // the bytes stored in Redis, to compare with as they are; the exchange is made of an object decoded from them,
+        // which nothing else references, so an aggregation strategy may change it in place
+        byte[] read = (byte[]) rawCache.get(key);
+        Object value = codec != null && read != null ? decode(read) : read;
+        Exchange exchange = unmarshallExchange(camelContext, mapName, key, value);
+        if (exchange != null) {
+            readGroups.put(exchange, new ReadGroup(key, read));
+        }
+        return exchange;
+    }
+
+    /**
+     * The value to compare the stored group with, for an optimistic update or remove of the group that the exchange
+     * stands for: the bytes that {@link #get(CamelContext, String)} read for this key, or else the exchange as it is
+     * now, encoded as it is stored.
+     */
+    private byte[] readValue(String key, Exchange exchange) {
+        ReadGroup read = readGroups.remove(exchange);
+        if (read != null && read.key().equals(key)) {
+            return read.value();
+        }
+        return encodeValue(marshallHolder(exchange));
+    }
+
+    /**
+     * The value that {@link #marshallHolder(Exchange)} made, as the bytes stored in Redis.
+     */
+    private byte[] encodeValue(Object holder) {
+        return codec != null ? encode(mapCodec.getMapValueEncoder(), holder) : (byte[]) holder;
     }
 
     /**
@@ -440,8 +509,8 @@ public class RedisAggregationRepository extends ServiceSupport
 
     @Override
     public void remove(CamelContext camelContext, String key, Exchange exchange) {
-        Object holder = marshallHolder(exchange);
-
+        // the given exchange is serialized only to be stored in the recoverable storage: the optimistic compare uses
+        // the bytes that get() read
         if (optimistic) {
             LOG.trace("Removing an exchange with ID {} for key {} in an optimistic manner.",
                     exchange.getExchangeId(), key);
@@ -450,6 +519,7 @@ public class RedisAggregationRepository extends ServiceSupport
                 LOG.trace("Atomically moving exchange with ID {} for key {} into recoverable storage.",
                         exchange.getExchangeId(), key);
 
+                Object holder = marshallHolder(exchange);
                 // the arguments are passed as bytes, encoded as the fields and values of the hashes
                 RScript script = redisson.getScript(ByteArrayCodec.INSTANCE);
 
@@ -459,8 +529,9 @@ public class RedisAggregationRepository extends ServiceSupport
                         RScript.ReturnType.LONG,
                         List.of(mapName, persistenceMapName),
                         encode(mapCodec.getMapKeyEncoder(), key),
-                        encode(mapCodec.getMapValueEncoder(), holder),
-                        encode(mapCodec.getMapKeyEncoder(), exchange.getExchangeId()));
+                        readValue(key, exchange),
+                        encode(mapCodec.getMapKeyEncoder(), exchange.getExchangeId()),
+                        encode(mapCodec.getMapValueEncoder(), holder));
 
                 if (result == null || result.longValue() != 1L) {
                     LOG.warn(
@@ -474,7 +545,7 @@ public class RedisAggregationRepository extends ServiceSupport
                         exchange.getExchangeId(), key);
 
             } else {
-                if (!cache.remove(key, holder)) {
+                if (!rawCache.remove(key, readValue(key, exchange))) {
                     LOG.warn(
                             "Optimistic locking failed for exchange with key {}: RMap#remove removed no Exchanges, while it's expected to remove one.",
                             key);
@@ -488,6 +559,7 @@ public class RedisAggregationRepository extends ServiceSupport
         } else {
             if (useRecovery) {
                 LOG.trace("Removing an exchange with ID {} for key {} in a thread-safe manner.", exchange.getExchangeId(), key);
+                Object holder = marshallHolder(exchange);
                 TransactionOptions tOpts = TransactionOptions.defaults();
                 RTransaction transaction = redisson.createTransaction(tOpts);
 
@@ -586,6 +658,9 @@ public class RedisAggregationRepository extends ServiceSupport
         unreadableExchangeIds.clear();
         mapCodec = codec != null ? codec : CODEC;
         cache = redisson.getMap(mapName, mapCodec);
+        rawCache = codec != null
+                ? redisson.getMap(mapName, new CompositeCodec(codec, ByteArrayCodec.INSTANCE, ByteArrayCodec.INSTANCE))
+                : cache;
         if (codec == null) {
             warnUnreadableEntries(cache, mapName);
         }
@@ -655,8 +730,24 @@ public class RedisAggregationRepository extends ServiceSupport
         }
     }
 
+    /**
+     * Decodes the value with the decoder of the codec of the hashes, as it is read from Redis.
+     */
+    private Object decode(byte[] bytes) {
+        ByteBuf buf = Unpooled.wrappedBuffer(bytes);
+        try {
+            // State is a parameter of the Decoder.decode(ByteBuf, State) codec contract of Redisson
+            return mapCodec.getMapValueDecoder().decode(buf, new State());
+        } catch (IOException e) {
+            throw new RuntimeCamelException("Cannot decode the value read from Redis", e);
+        } finally {
+            buf.release();
+        }
+    }
+
     @Override
     protected void doStop() throws Exception {
+        readGroups.clear();
         if (redisson != null && shutdownRedisson) {
             redisson.shutdown();
             redisson = null;

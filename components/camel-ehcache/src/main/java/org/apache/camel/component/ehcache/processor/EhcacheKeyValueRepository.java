@@ -27,6 +27,7 @@ import org.apache.camel.api.management.ManagedOperation;
 import org.apache.camel.api.management.ManagedResource;
 import org.apache.camel.component.ehcache.EhcacheManager;
 import org.apache.camel.spi.Configurer;
+import org.apache.camel.spi.InMemoryStrategy;
 import org.apache.camel.spi.KeyValueRepository;
 import org.apache.camel.spi.Metadata;
 import org.apache.camel.support.KeyValueRepositoryHelper;
@@ -49,19 +50,22 @@ import org.ehcache.CacheManager;
  * @since 4.23
  */
 @Metadata(label = "bean",
-          description = "An Ehcache-based KeyValueRepository with per-entry TTL support.",
+          description = "Key-value repository that keeps the entries in an Ehcache cache, with a time to live per entry (an"
+                        + " expired entry is removed when it is read).",
           annotations = { "interfaceName=org.apache.camel.spi.KeyValueRepository" })
 @Configurer(metadataOnly = true)
 @ManagedResource(description = "Ehcache based key-value repository")
-public class EhcacheKeyValueRepository extends ServiceSupport implements KeyValueRepository {
+public class EhcacheKeyValueRepository extends ServiceSupport implements KeyValueRepository, InMemoryStrategy {
 
     private Cache<String, KeyValueTtlValue> cache;
     private EhcacheManager ehcacheManager;
 
-    @Metadata(description = "Name of cache", defaultValue = "EhcacheKeyValueRepository")
+    @Metadata(description = "Name of the Ehcache cache that holds the entries. The cache must be configured in the CacheManager,"
+                            + " with String keys and KeyValueTtlValue values.",
+              defaultValue = "EhcacheKeyValueRepository")
     private String cacheName = EhcacheKeyValueRepository.class.getSimpleName();
 
-    @Metadata(description = "The Ehcache CacheManager to use")
+    @Metadata(description = "The Ehcache CacheManager in which the cache is configured. Required.")
     private CacheManager cacheManager;
 
     /**
@@ -234,7 +238,13 @@ public class EhcacheKeyValueRepository extends ServiceSupport implements KeyValu
     }
 
     @Override
-    @ManagedAttribute(description = "The number of entries in the repository")
+    @ManagedAttribute(description = "Whether the entries are kept only in memory (lost when the application stops)")
+    public boolean isInMemory() {
+        return EhcacheManager.isInMemory(cache);
+    }
+
+    @Override
+    @ManagedOperation(description = "The number of entries in the repository")
     public int size() {
         return keys().size();
     }

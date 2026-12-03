@@ -24,7 +24,9 @@ import java.net.SocketTimeoutException;
 import java.nio.charset.Charset;
 import java.util.Date;
 import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 
@@ -43,7 +45,6 @@ import org.apache.camel.api.management.ManagedResource;
 import org.apache.camel.component.mllp.internal.Hl7Util;
 import org.apache.camel.component.mllp.internal.MllpSocketBuffer;
 import org.apache.camel.support.DefaultProducer;
-import org.apache.camel.support.ExchangeHelper;
 import org.apache.camel.support.jsse.SSLContextParameters;
 import org.apache.camel.util.StringHelper;
 import org.slf4j.Logger;
@@ -60,6 +61,8 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
     Socket socket;
 
     ScheduledExecutorService idleTimeoutExecutor;
+    // the pending idle connection check, at most one per producer; guarded by lock
+    ScheduledFuture<?> idleTimeoutCheck;
     private String cachedLocalAddress;
     private String cachedRemoteAddress;
     private String cachedCombinedAddress;
@@ -125,8 +128,14 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
 
     @Override
     protected void doStop() throws Exception {
+        if (idleTimeoutCheck != null) {
+            idleTimeoutCheck.cancel(false);
+            idleTimeoutCheck = null;
+        }
         if (idleTimeoutExecutor != null) {
-            idleTimeoutExecutor.shutdown();
+            // the executor is created by doStart for this producer only: drop its pending checks, which would
+            // otherwise still run after the stop and reschedule themselves on the executor of the next start
+            idleTimeoutExecutor.shutdownNow();
             idleTimeoutExecutor = null;
         }
 
@@ -139,6 +148,14 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
     public void process(Exchange exchange) throws MllpException {
         lock.lock();
         try {
+            if (!isRunAllowed()) {
+                // process() waited for the lock while the producer stopped: do not open a connection that nothing
+                // closes, and that no idle check guards after the next start
+                String endpointKey = getEndpoint().getEndpointKey();
+                exchange.setException(new RejectedExecutionException(
+                        "The MLLP producer for " + StringHelper.before(endpointKey, "?", endpointKey) + " is not started"));
+                return;
+            }
             log.trace("process({}) [{}] - entering", exchange.getExchangeId(), socket);
             getEndpoint().updateLastConnectionActivityTicks();
 
@@ -169,19 +186,16 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
                 } else if (messageBody instanceof byte[]) {
                     hl7MessageBytes = (byte[]) messageBody;
                 } else if (messageBody instanceof CharSequence) {
-                    String stringBody = messageBody.toString();
-                    Charset usedCharset = MllpCharsetHelper.getCharset(exchange, charset);
-                    hl7MessageBytes = stringBody.getBytes(usedCharset);
-                    if (getConfiguration().hasCharsetName()) {
-                        // the charset the message was sent in
-                        exchange.setProperty(ExchangePropertyKey.CHARSET_NAME, usedCharset.name());
-                    }
+                    // the text is encoded in the charset of MSH-18, or charsetName when the message has no MSH-18;
+                    // not in the charset of the exchange, which may come from another endpoint, such as an mllp consumer
+                    hl7MessageBytes = MllpCharsetHelper.encode(messageBody.toString(), hl7Util, charset);
                 } else {
-                    // another body, such as a stream: convert it, with text in the same charset as a String body,
-                    // and only for the conversion when the exchange has no charset of its own
-                    boolean tempCharset = ExchangeHelper.getCharsetName(exchange, false) == null;
-                    if (tempCharset) {
-                        exchange.setProperty(ExchangePropertyKey.CHARSET_NAME, charset.name());
+                    // another body, such as a stream: convert it, with text in charsetName, for the conversion only
+                    String originalCharsetProperty = exchange.getProperty(ExchangePropertyKey.CHARSET_NAME, String.class);
+                    Object originalCharsetHeader = message.getHeader(Exchange.CHARSET_NAME);
+                    exchange.setProperty(ExchangePropertyKey.CHARSET_NAME, charset.name());
+                    if (originalCharsetHeader != null) {
+                        message.setHeader(Exchange.CHARSET_NAME, charset.name());
                     }
                     try {
                         hl7MessageBytes = exchange.getContext().getTypeConverter().mandatoryConvertTo(byte[].class, exchange,
@@ -194,8 +208,13 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
                                 new MllpInvalidMessageException(exceptionMessage, null, conversionEx, logPhi));
                         return;
                     } finally {
-                        if (tempCharset) {
+                        if (originalCharsetProperty != null) {
+                            exchange.setProperty(ExchangePropertyKey.CHARSET_NAME, originalCharsetProperty);
+                        } else {
                             exchange.removeProperty(ExchangePropertyKey.CHARSET_NAME);
+                        }
+                        if (originalCharsetHeader != null) {
+                            message.setHeader(Exchange.CHARSET_NAME, originalCharsetHeader);
                         }
                     }
                 }
@@ -332,7 +351,7 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
                             if (acknowledgementBytes != null && acknowledgementBytes.length > 0) {
                                 message.setHeader(MllpConstants.MLLP_ACKNOWLEDGEMENT_STRING, new String(
                                         acknowledgementBytes,
-                                        MllpCharsetHelper.getCharset(exchange, acknowledgementBytes, hl7Util, charset)));
+                                        MllpCharsetHelper.getMsh18Charset(acknowledgementBytes, hl7Util, charset)));
                             } else {
                                 message.setHeader(MllpConstants.MLLP_ACKNOWLEDGEMENT_STRING, "");
                             }
@@ -503,7 +522,7 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
             if (getConfiguration().hasIdleTimeout()) {
                 log.debug("Scheduling initial idle producer connection check of {} in {} milliseconds", getConnectionAddress(),
                         getConfiguration().getIdleTimeout());
-                idleTimeoutExecutor.schedule(this, getConfiguration().getIdleTimeout(), TimeUnit.MILLISECONDS);
+                scheduleIdleTimeoutCheck(getConfiguration().getIdleTimeout());
             }
         } else {
             log.debug("checkConnection() - Connection {} is still valid - no new connection required", socket);
@@ -622,19 +641,32 @@ public class MllpTcpClientProducer extends DefaultProducer implements Runnable {
                                 log.debug("Scheduling idle producer connection check of {} in {} milliseconds",
                                         getConnectionAddress(), delay);
                             }
-                            idleTimeoutExecutor.schedule(this, delay, TimeUnit.MILLISECONDS);
+                            scheduleIdleTimeoutCheck(delay);
                         }
                     } else {
                         log.debug(
                                 "No activity detected since initial connection - scheduling idle producer connection check in {} milliseconds",
                                 getConfiguration().getIdleTimeout());
-                        idleTimeoutExecutor.schedule(this, getConfiguration().getIdleTimeout(), TimeUnit.MILLISECONDS);
+                        scheduleIdleTimeoutCheck(getConfiguration().getIdleTimeout());
                     }
                 }
             }
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * Schedules the idle connection check in place of the pending one, so a producer has at most one, also when it
+     * reconnects (a new connection schedules a check while the check of the previous connection is pending) and when a
+     * check that was already running when it was cancelled reschedules itself. Called with the lock held.
+     */
+    private void scheduleIdleTimeoutCheck(long delay) {
+        if (idleTimeoutCheck != null) {
+            // does not interrupt a check that is running (this one, or one that waits for the lock)
+            idleTimeoutCheck.cancel(false);
+        }
+        idleTimeoutCheck = idleTimeoutExecutor.schedule(this, delay, TimeUnit.MILLISECONDS);
     }
 
     static class IdleTimeoutThreadFactory implements ThreadFactory {

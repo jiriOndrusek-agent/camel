@@ -39,23 +39,27 @@ import org.apache.camel.support.DefaultEndpoint;
              syntax = "alibaba-kms:operation", category = { Category.CLOUD },
              headersClass = KMSHeaders.class, producerOnly = true)
 @BodyTypes(producerIn = @BodyType(value = Carrier.ANY,
+                                  dependsOn = { "plaintext", "ciphertextBlob" },
                                   byOption = {
                                           @BodyType.When(option = "operation", value = "encrypt",
                                                          carriers = {
                                                                  Carrier.TEXT, Carrier.BYTES, Carrier.STREAM, Carrier.FILE }),
-                                          @BodyType.When(option = "operation", value = "decrypt", carriers = Carrier.TEXT) },
-                                  description = "encrypt encrypts the body unless the plaintext option or header is set: text"
-                                                + " in UTF-8, bytes as they are, and a stream or a file as its bytes, so binary"
-                                                + " data is kept. A Map or a POJO fails, as it does not convert to bytes, so"
-                                                + " marshal it first. decrypt takes the ciphertext blob as text, unless the"
-                                                + " ciphertextBlob option or header is set. No body fails both; generateDataKey"
-                                                + " does not use the body"),
+                                          @BodyType.When(option = "operation", value = "decrypt",
+                                                         carriers = {
+                                                                 Carrier.TEXT, Carrier.BYTES, Carrier.STREAM, Carrier.FILE }) },
+                                  description = "encrypt encrypts the body unless the plaintext option, header or exchange"
+                                                + " property is set: text in UTF-8, bytes as they are, and a stream or a file"
+                                                + " as its bytes, so binary data is kept. A body that does not convert to"
+                                                + " bytes, such as a Map or a POJO, fails, so marshal it first. decrypt reads"
+                                                + " the body as the text of the ciphertext blob, unless the ciphertextBlob"
+                                                + " option, header or exchange property is set. No body fails both;"
+                                                + " generateDataKey does not use the body"),
            producerOut = @BodyType(value = Carrier.MAP, javaType = "java.util.Map",
-                                   description = "A Map with the statusCode and the fields of the response: the ciphertextBlob"
-                                                 + " and keyId of encrypt, the plaintext of decrypt, which is Base64 when this"
-                                                 + " component encrypted it, and the plaintext and ciphertextBlob of"
-                                                 + " generateDataKey. The request id is in the CamelAlibabaKmsRequestId header"
-                                                 + " too"))
+                                   description = "A Map with the statusCode and the fields of the response: the keyId,"
+                                                 + " keyVersionId and requestId of each operation, the ciphertextBlob of"
+                                                 + " encrypt, the plaintext of decrypt, which is Base64 when this component"
+                                                 + " encrypted it, and the plaintext and ciphertextBlob of generateDataKey. The"
+                                                 + " request id is in the CamelAlibabaKmsRequestId header too"))
 public class KMSEndpoint extends DefaultEndpoint {
 
     @UriPath(description = "The operation that the producer performs. The CamelAlibabaKmsOperation header replaces this option"
@@ -123,7 +127,7 @@ public class KMSEndpoint extends DefaultEndpoint {
                             + " this option for a request that the producer sends. If that header is not set, an exchange"
                             + " property of the same name replaces this option. If none of the three is set, the producer adds"
                             + " no key spec to the request.",
-              displayName = "Key Spec")
+              displayName = "Key Spec", enums = "AES_256,AES_128")
     private String keySpec;
 
     @UriParam(description = "The number of bytes of the data key for generateDataKey. The value must be from 1 to 1024. The"
@@ -139,7 +143,7 @@ public class KMSEndpoint extends DefaultEndpoint {
                             + " this client when the producer processes its first message.",
               displayName = "KMS Client", label = "advanced")
     @Metadata(autowired = true)
-    private Client kmsClient;
+    private volatile Client kmsClient;
 
     private boolean autowiredKmsClient;
 
@@ -162,17 +166,35 @@ public class KMSEndpoint extends DefaultEndpoint {
     }
 
     public Client initClient() throws Exception {
-        if (kmsClient != null) {
-            return kmsClient;
+        Client answer = kmsClient;
+        if (answer == null) {
+            lock.lock();
+            try {
+                answer = kmsClient;
+                if (answer == null) {
+                    answer = createClient();
+                    kmsClient = answer;
+                }
+            } finally {
+                lock.unlock();
+            }
         }
-        kmsClient = KMSUtils.createClient(this);
-        return kmsClient;
+        return answer;
+    }
+
+    Client createClient() throws Exception {
+        return KMSUtils.createClient(this);
     }
 
     @Override
     protected void doStop() throws Exception {
-        if (kmsClient != null && !autowiredKmsClient) {
-            kmsClient = null;
+        lock.lock();
+        try {
+            if (kmsClient != null && !autowiredKmsClient) {
+                kmsClient = null;
+            }
+        } finally {
+            lock.unlock();
         }
         super.doStop();
     }
@@ -270,7 +292,12 @@ public class KMSEndpoint extends DefaultEndpoint {
     }
 
     public void setKmsClient(Client kmsClient) {
-        this.kmsClient = kmsClient;
-        this.autowiredKmsClient = kmsClient != null;
+        lock.lock();
+        try {
+            this.kmsClient = kmsClient;
+            this.autowiredKmsClient = kmsClient != null;
+        } finally {
+            lock.unlock();
+        }
     }
 }

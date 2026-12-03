@@ -50,6 +50,7 @@ import org.apache.camel.RuntimeCamelException;
 import org.apache.camel.TypeConverter;
 import org.apache.camel.component.netty.NettyConverter;
 import org.apache.camel.http.base.HttpHeaderFilterStrategy;
+import org.apache.camel.http.base.HttpHelper;
 import org.apache.camel.spi.HeaderFilterStrategy;
 import org.apache.camel.support.ExceptionHelper;
 import org.apache.camel.support.ExchangeHelper;
@@ -174,10 +175,38 @@ public class DefaultNettyHttpBinding implements NettyHttpBinding, Cloneable {
         headers.put(NettyHttpConstants.HTTP_URI, uri.getPath());
         headers.put(NettyHttpConstants.HTTP_QUERY, uri.getQuery());
         headers.put(NettyHttpConstants.HTTP_RAW_QUERY, uri.getRawQuery());
-        headers.put(Exchange.HTTP_SCHEME, uri.getScheme());
-        headers.put(Exchange.HTTP_HOST, uri.getHost());
+        // when the request URI is relative (e.g. /foo?x=1), uri.getScheme() and
+        // uri.getHost() return null; fall back to the endpoint configuration.
+        // For absolute URIs (e.g. proxy-style: GET http://example.com/foo HTTP/1.1),
+        // use the URI's own values so the proxy forwards to the correct target.
+        final boolean isRelativeUri = uri.getHost() == null;
+        final boolean ssl = configuration.isSsl() || "https".equals(uri.getScheme());
+        headers.put(NettyHttpConstants.HTTP_SCHEME, uri.getScheme() != null ? uri.getScheme() : (ssl ? "https" : "http"));
+        if (isRelativeUri) {
+            // Relative request line: prefer the Host HTTP header (sent by all HTTP/1.1 clients),
+            // then fall back to configuration.getHost() (consistent with platform-http-vertx).
+            String hostHeader = request.headers().get(HttpHeaderNames.HOST);
+            if (hostHeader != null && !hostHeader.isEmpty()) {
+                // Strip optional port from the Host header value (e.g. "example.com:8080" -> "example.com").
+                // Guard against IPv6 literals: for "Host: [::1]" lastIndexOf(':') hits a colon inside the
+                // brackets, not a port separator.  Only strip when the colon comes after the closing ']'
+                // (or when there is no '[' at all), per RFC 7230 §5.4.
+                int colonIdx = hostHeader.lastIndexOf(':');
+                if (colonIdx > 0 && !(hostHeader.startsWith("[") && colonIdx <= hostHeader.lastIndexOf(']'))) {
+                    hostHeader = hostHeader.substring(0, colonIdx);
+                }
+            }
+            headers.put(NettyHttpConstants.HTTP_HOST,
+                    hostHeader != null && !hostHeader.isEmpty() ? hostHeader : configuration.getHost());
+        } else {
+            headers.put(NettyHttpConstants.HTTP_HOST, uri.getHost());
+        }
         final int port = uri.getPort();
-        headers.put(Exchange.HTTP_PORT, port > 0 ? port : configuration.isSsl() || "https".equals(uri.getScheme()) ? 443 : 80);
+        // For relative URIs the request line has no port; use the consumer's configured port.
+        // For absolute URIs without an explicit port (e.g. GET http://example.com/foo) keep
+        // the conventional 80/443 default so proxy forwarding targets the correct port.
+        headers.put(NettyHttpConstants.HTTP_PORT,
+                port > 0 ? port : isRelativeUri ? configuration.getPort() : (ssl ? 443 : 80));
 
         // strip the starting endpoint path so the path is relative to the endpoint uri
         final String path = stripPath(configuration, uri);
@@ -263,16 +292,18 @@ public class DefaultNettyHttpBinding implements NettyHttpBinding, Cloneable {
             }
             if (org.apache.camel.util.ObjectHelper.isNotEmpty(body)) {
                 for (String param : body.split("&")) {
-                    String[] pair = param.split("=", 2);
-                    if (pair.length == 2) {
-                        String name = shouldUrlDecodeHeader(configuration, "", pair[0], StandardCharsets.UTF_8);
-                        String value = shouldUrlDecodeHeader(configuration, name, pair[1], StandardCharsets.UTF_8);
-                        if (headerFilterStrategy != null
-                                && !headerFilterStrategy.applyFilterToExternalHeaders(name, value, exchange)) {
-                            NettyHttpHelper.appendHeader(headers, name, value);
-                        }
-                    } else {
-                        throw new IllegalArgumentException("Invalid parameter, expected to be a pair but was " + param);
+                    if (param.isEmpty()) {
+                        // an empty field, as in a=1&&b=2, has no name
+                        continue;
+                    }
+                    // a field without = is a name with an empty value, as in the URL-encoded form parser
+                    // of the WHATWG URL standard, which is what browsers and Vert.x do
+                    int pos = param.indexOf('=');
+                    String name = decodeFormField(configuration, "", pos < 0 ? param : param.substring(0, pos));
+                    String value = pos < 0 ? "" : decodeFormField(configuration, name, param.substring(pos + 1));
+                    if (headerFilterStrategy != null
+                            && !headerFilterStrategy.applyFilterToExternalHeaders(name, value, exchange)) {
+                        NettyHttpHelper.appendHeader(headers, name, value);
                     }
                 }
             }
@@ -325,6 +356,21 @@ public class DefaultNettyHttpBinding implements NettyHttpBinding, Cloneable {
                 .filter(key -> StringHelper.startsWithIgnoreCase(key, "Camel"))
                 .forEach(key -> headers.put(key, exchange.getIn().getHeaders().get(key)));
 
+    }
+
+    /**
+     * Decodes a name or a value of a form field as a header with {@link #shouldUrlDecodeHeader}. A % that is not
+     * followed by two hex digits, as in a text such as "50% off" sent as form data, is kept as it is, as in the
+     * URL-encoded form parser of the WHATWG URL standard, instead of failing the request. The fallback is used for any
+     * IllegalArgumentException from shouldUrlDecodeHeader, so a subclass that overrides it to reject a value by
+     * throwing one gets the fallback decoding instead.
+     */
+    private String decodeFormField(NettyHttpConfiguration configuration, String headerName, String value) {
+        try {
+            return shouldUrlDecodeHeader(configuration, headerName, value, StandardCharsets.UTF_8);
+        } catch (IllegalArgumentException e) {
+            return HttpHelper.decodeFormComponent(value, StandardCharsets.UTF_8);
+        }
     }
 
     /**
@@ -419,7 +465,7 @@ public class DefaultNettyHttpBinding implements NettyHttpBinding, Cloneable {
         copyCamelHeaders(headers, exchange);
 
         headers.put(NettyHttpConstants.HTTP_RESPONSE_CODE, response.status().code());
-        headers.put(Exchange.HTTP_RESPONSE_TEXT, response.status().reasonPhrase());
+        headers.put(NettyHttpConstants.HTTP_RESPONSE_TEXT, response.status().reasonPhrase());
 
         for (String name : response.headers().names()) {
             // mapping the content-type
@@ -568,6 +614,15 @@ public class DefaultNettyHttpBinding implements NettyHttpBinding, Cloneable {
         // must use entrySet to ensure case of keys is preserved
         for (Map.Entry<String, Object> entry : message.getHeaders().entrySet()) {
             String key = entry.getKey();
+            if (!HttpHelper.isValidHeaderName(key)) {
+                // a message header can have any name, for example a form field mapped to a header,
+                // but it cannot be sent as an HTTP header, and the route has already run
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("Skipping header {} in the response, as its name is not a valid HTTP header name",
+                            HttpHelper.sanitizeLog(key));
+                }
+                continue;
+            }
             Object value = entry.getValue();
             // use an iterator as there can be multiple values. (must not use a delimiter)
             final Iterator<?> it = ObjectHelper.createIterator(value, null, true);
@@ -754,6 +809,15 @@ public class DefaultNettyHttpBinding implements NettyHttpBinding, Cloneable {
             // we should not add headers for the parameters in the uri if we bridge the endpoint
             // as then we would duplicate headers on both the endpoint uri, and in HTTP headers as well
             if (skipRequestHeaders != null && skipRequestHeaders.containsKey(key)) {
+                continue;
+            }
+            if (!HttpHelper.isValidHeaderName(key)) {
+                // a message header can have any name, for example a form field mapped to a header by a consumer,
+                // but it cannot be sent as an HTTP header
+                if (LOG.isDebugEnabled()) {
+                    LOG.debug("Skipping header {} in the request, as its name is not a valid HTTP header name",
+                            HttpHelper.sanitizeLog(key));
+                }
                 continue;
             }
 

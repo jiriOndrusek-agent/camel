@@ -18,11 +18,17 @@ package org.apache.camel.component.spiffe;
 
 import java.util.Arrays;
 
+import io.grpc.Status;
 import io.spiffe.exception.JwtSvidException;
 import io.spiffe.svid.jwtsvid.JwtSvid;
 import io.spiffe.workloadapi.WorkloadApiClient;
 import org.apache.camel.Exchange;
 import org.apache.camel.Message;
+import org.apache.camel.support.security.AuthorizationDecisionEvent.Engine;
+import org.apache.camel.support.security.AuthorizationDecisionEvent.Failure;
+import org.apache.camel.support.security.AuthorizationDecisionEvent.Operation;
+import org.apache.camel.support.security.AuthorizationDecisionEvent.Outcome;
+import org.apache.camel.support.security.AuthorizationObservation;
 import org.apache.camel.util.ObjectHelper;
 
 /** Shared JWT validation for the producer and the route security policy. */
@@ -32,6 +38,43 @@ final class SpiffeJwtValidator {
 
     static JwtSvid validate(WorkloadApiClient client, Exchange exchange, String configuredAudience, boolean allowBodyToken)
             throws JwtSvidException {
+        return validate(client, exchange, configuredAudience, allowBodyToken, true);
+    }
+
+    static JwtSvid validate(
+            WorkloadApiClient client, Exchange exchange, String configuredAudience, boolean allowBodyToken,
+            boolean observe)
+            throws JwtSvidException {
+        if (!observe) {
+            return validateInternal(client, exchange, configuredAudience, allowBodyToken);
+        }
+        AuthorizationObservation observation
+                = AuthorizationObservation.begin(exchange, Engine.SPIFFE, Operation.VALIDATE_JWT, null);
+        try {
+            JwtSvid result = validateInternal(client, exchange, configuredAudience, allowBodyToken);
+            observation.complete(Outcome.ALLOW, Failure.NONE);
+            return result;
+        } catch (JwtSvidException | RuntimeException e) {
+            recordFailure(observation, e);
+            throw e;
+        }
+    }
+
+    static void recordFailure(AuthorizationObservation observation, Exception e) {
+        boolean interrupted = AuthorizationObservation.interrupted(e);
+        Status.Code code = Status.fromThrowable(e).getCode();
+        boolean unavailable = !interrupted && (code == Status.Code.UNAVAILABLE || code == Status.Code.DEADLINE_EXCEEDED);
+        boolean denied = e instanceof JwtSvidException || e instanceof IllegalArgumentException;
+        observation.complete(
+                interrupted ? Outcome.ERROR : unavailable ? Outcome.UNAVAILABLE : denied ? Outcome.DENY : Outcome.ERROR,
+                interrupted ? Failure.INTERRUPTED : unavailable ? Failure.UNAVAILABLE : denied ? Failure.NONE
+                        : Failure.EVALUATION);
+    }
+
+    private static JwtSvid validateInternal(
+            WorkloadApiClient client, Exchange exchange, String configuredAudience,
+            boolean allowBodyToken)
+            throws JwtSvidException {
         clearIdentity(exchange);
         Message message = exchange.getMessage();
         String token = message.getHeader(SpiffeConstants.TOKEN, String.class);
@@ -39,7 +82,7 @@ final class SpiffeJwtValidator {
             // a JWT-SVID is presented over HTTP as "Authorization: Bearer <token>", so an HTTP route can validate it
             // without a bean to strip the scheme; it is checked before the body so that a request payload on a POST
             // or PUT is not mistaken for the token
-            token = bearerToken(message.getHeader("Authorization", String.class));
+            token = bearerToken(message.getHeader(SpiffeConstants.AUTHORIZATION, String.class));
         }
         if (ObjectHelper.isEmpty(token) && allowBodyToken) {
             token = message.getBody(String.class);

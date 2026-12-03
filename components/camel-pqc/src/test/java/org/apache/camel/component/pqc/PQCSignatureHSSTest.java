@@ -16,7 +16,6 @@
  */
 package org.apache.camel.component.pqc;
 
-import java.security.InvalidAlgorithmParameterException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.NoSuchAlgorithmException;
@@ -32,10 +31,6 @@ import org.apache.camel.builder.RouteBuilder;
 import org.apache.camel.component.mock.MockEndpoint;
 import org.apache.camel.test.junit6.CamelTestSupport;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
-import org.bouncycastle.pqc.crypto.lms.LMOtsParameters;
-import org.bouncycastle.pqc.crypto.lms.LMSigParameters;
-import org.bouncycastle.pqc.jcajce.spec.LMSHSSKeyGenParameterSpec;
-import org.bouncycastle.pqc.jcajce.spec.LMSKeyGenParameterSpec;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -82,14 +77,12 @@ public class PQCSignatureHSSTest extends CamelTestSupport {
     }
 
     @BindToRegistry("Keypair")
-    public KeyPair setKeyPair() throws NoSuchAlgorithmException, NoSuchProviderException, InvalidAlgorithmParameterException {
+    public KeyPair setKeyPair() throws Exception {
         KeyPairGenerator kpGen = KeyPairGenerator.getInstance(PQCSignatureAlgorithms.HSS.getAlgorithm(),
-                PQCSignatureAlgorithms.HSS.getBcProvider());
-        LMSKeyGenParameterSpec[] lmsSpecs = new LMSKeyGenParameterSpec[] {
-                new LMSKeyGenParameterSpec(LMSigParameters.lms_sha256_n32_h5, LMOtsParameters.sha256_n32_w2),
-                new LMSKeyGenParameterSpec(LMSigParameters.lms_sha256_n32_h5, LMOtsParameters.sha256_n32_w2)
-        };
-        kpGen.initialize(new LMSHSSKeyGenParameterSpec(lmsSpecs));
+                PQCSignatureAlgorithms.HSS.getBcProvider("KeyPairGenerator"));
+        kpGen.initialize(BouncyCastlePqcCompatibility.lmsHssKeyGenParameterSpec(
+                new String[] { "lms_sha256_n32_h5", "lms_sha256_n32_h5" },
+                new String[] { "sha256_n32_w2", "sha256_n32_w2" }));
         KeyPair kp = kpGen.generateKeyPair();
         return kp;
     }
@@ -97,7 +90,8 @@ public class PQCSignatureHSSTest extends CamelTestSupport {
     @BindToRegistry("Signer")
     public Signature getSigner() throws NoSuchAlgorithmException, NoSuchProviderException {
         Signature hssSig
-                = Signature.getInstance(PQCSignatureAlgorithms.HSS.getAlgorithm(), PQCSignatureAlgorithms.HSS.getBcProvider());
+                = Signature.getInstance(PQCSignatureAlgorithms.HSS.getAlgorithm(),
+                        PQCSignatureAlgorithms.HSS.getBcProvider("Signature"));
         return hssSig;
     }
 }

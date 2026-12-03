@@ -108,6 +108,7 @@ import org.apache.camel.support.jsse.FilterParameters;
 import org.apache.camel.support.jsse.KeyManagersParameters;
 import org.apache.camel.support.jsse.KeyStoreParameters;
 import org.apache.camel.support.jsse.NamedGroupsParameters;
+import org.apache.camel.support.jsse.SSLContextClientParameters;
 import org.apache.camel.support.jsse.SSLContextParameters;
 import org.apache.camel.support.jsse.SSLContextServerParameters;
 import org.apache.camel.support.jsse.SecureRandomParameters;
@@ -973,6 +974,11 @@ public abstract class BaseMainSupport extends BaseService {
      * is before the auto configuration applies the configuration. The sources and their priority are the same as in
      * {@link #autoConfigurationSingleOption}: JVM system properties over OS environment variables over the properties
      * component, with the key in any case. They are loaded once, for all these options.
+     * <p>
+     * As in {@link #autoConfigurationFailFast}, the OS environment variables and the JVM system properties are only
+     * used when {@code camel.main.autoConfigurationEnvironmentVariablesEnabled} and
+     * {@code camel.main.autoConfigurationSystemPropertiesEnabled} are not set to false in the properties component. A
+     * value with a property placeholder cannot be resolved yet, so it is ignored, with a WARN.
      *
      * @return the properties, or <code>null</code> if the auto configuration is disabled
      */
@@ -982,8 +988,29 @@ public abstract class BaseMainSupport extends BaseService {
         }
         OrderedLocationProperties prop = (OrderedLocationProperties) camelContext.getPropertiesComponent()
                 .loadProperties(name -> name.startsWith("camel."), MainHelper::optionKey);
-        overrideWithEnvironmentAndSystemProperties(prop, "camel.main.");
+        // the auto configuration has not yet applied these two options, so they are read here
+        boolean envEnabled = isEarlyEnabled(prop, "camel.main.autoConfigurationEnvironmentVariablesEnabled",
+                mainConfigurationProperties.isAutoConfigurationEnvironmentVariablesEnabled());
+        boolean jvmEnabled = isEarlyEnabled(prop, "camel.main.autoConfigurationSystemPropertiesEnabled",
+                mainConfigurationProperties.isAutoConfigurationSystemPropertiesEnabled());
+        overrideWithEnvironmentAndSystemProperties(prop, envEnabled, jvmEnabled, "camel.main.");
         return prop;
+    }
+
+    private static boolean isEarlyEnabled(OrderedLocationProperties prop, String optionName, boolean defaultValue) {
+        Object value = prop.get(optionName);
+        if (ObjectHelper.isEmpty(value)) {
+            return defaultValue;
+        }
+        String str = value.toString().trim();
+        if (str.contains(PropertiesComponent.PREFIX_TOKEN)) {
+            LOG.warn("The option {}={} is ignored by the options that must be known before the CamelContext is built,"
+                     + " which is before property placeholders can be resolved, so it is {} for these options."
+                     + " Use true or false instead.",
+                    optionName, str, defaultValue);
+            return defaultValue;
+        }
+        return Boolean.parseBoolean(str);
     }
 
     /**
@@ -1161,7 +1188,7 @@ public abstract class BaseMainSupport extends BaseService {
         if (standalone) {
             // the beans that the routes define (such as the beans section of a YAML or XML DSL file) are not
             // configured from camel.* properties, so their properties are checked once the routes are loaded and
-            // the registry is post-processed (which adds the delayed Spring XML and Blueprint XML beans)
+            // the registry is post-processed
             enforceSecurityPoliciesOnBeans(camelContext);
         }
 
@@ -1265,7 +1292,14 @@ public abstract class BaseMainSupport extends BaseService {
      * the highest priority.
      */
     private void overrideWithEnvironmentAndSystemProperties(OrderedLocationProperties prop, String... prefixes) {
-        if (mainConfigurationProperties.isAutoConfigurationEnvironmentVariablesEnabled()) {
+        overrideWithEnvironmentAndSystemProperties(prop,
+                mainConfigurationProperties.isAutoConfigurationEnvironmentVariablesEnabled(),
+                mainConfigurationProperties.isAutoConfigurationSystemPropertiesEnabled(), prefixes);
+    }
+
+    private static void overrideWithEnvironmentAndSystemProperties(
+            OrderedLocationProperties prop, boolean envEnabled, boolean jvmEnabled, String... prefixes) {
+        if (envEnabled) {
             Properties propENV = MainHelper.loadEnvironmentVariablesAsProperties(prefixes);
             if (!propENV.isEmpty()) {
                 putAllOverride(prop, "ENV", propENV);
@@ -1275,7 +1309,7 @@ public abstract class BaseMainSupport extends BaseService {
                 }
             }
         }
-        if (mainConfigurationProperties.isAutoConfigurationSystemPropertiesEnabled()) {
+        if (jvmEnabled) {
             Properties propJVM = MainHelper.loadJvmSystemPropertiesAsProperties(prefixes);
             if (!propJVM.isEmpty()) {
                 putAllOverride(prop, "SYS", propJVM);
@@ -2511,11 +2545,13 @@ public abstract class BaseMainSupport extends BaseService {
             kmp.setCamelContext(camelContext);
             kmp.setKeyPassword(password);
             kmp.setKeyStore(ksp);
-        } else if (sslConfig.getTrustStore() != null || sslConfig.isTrustAllCertificates()) {
-            // client side only (no key store), such as trusting a private certificate authority
+        } else if (sslConfig.getTrustStore() != null || sslConfig.isTrustAllCertificates()
+                || sslConfig.getEndpointIdentificationAlgorithm() != null) {
+            // client side only (no key store), such as trusting a private certificate authority or verifying the host
+            // name of the server with the trust store of the JDK
             kmp = null;
         } else {
-            LOG.warn("SSL is enabled but no keystore or truststore is configured."
+            LOG.warn("SSL is enabled but no keystore, truststore or endpointIdentificationAlgorithm is configured."
                      + " Set camel.ssl.keyStore or camel.ssl.selfSigned=true for development.");
             return;
         }
@@ -2552,6 +2588,14 @@ public abstract class BaseMainSupport extends BaseService {
         SSLContextServerParameters scsp = new SSLContextServerParameters();
         scsp.setCamelContext(camelContext);
         scsp.setClientAuthentication(sslConfig.getClientAuthentication());
+
+        // client parameters only when needed, so that the default context is configured as before
+        SSLContextClientParameters sccp = null;
+        if (sslConfig.getEndpointIdentificationAlgorithm() != null) {
+            sccp = new SSLContextClientParameters();
+            sccp.setCamelContext(camelContext);
+            sccp.setEndpointIdentificationAlgorithm(sslConfig.getEndpointIdentificationAlgorithm());
+        }
 
         SecureRandomParameters srp = null;
         if (sslConfig.getSecureRandomAlgorithm() != null || sslConfig.getSecureRandomProvider() != null) {
@@ -2635,6 +2679,7 @@ public abstract class BaseMainSupport extends BaseService {
         sslContextParameters.setKeyManagers(kmp);
         sslContextParameters.setTrustManagers(tmp);
         sslContextParameters.setServerParameters(scsp);
+        sslContextParameters.setClientParameters(sccp);
         sslContextParameters.setSecureRandom(srp);
         return sslContextParameters;
     }

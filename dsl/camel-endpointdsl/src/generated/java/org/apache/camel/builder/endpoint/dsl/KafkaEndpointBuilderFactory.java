@@ -49,7 +49,7 @@ public interface KafkaEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -73,7 +73,7 @@ public interface KafkaEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -271,9 +271,11 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * A list of classes to use as metrics reporters. Implementing the
-         * MetricReporter interface allows plugging in classes that will be
-         * notified of new metric creation. The JmxReporter is always included
-         * to register JMX statistics.
+         * org.apache.kafka.common.metrics.MetricsReporter interface allows
+         * plugging in classes that will be notified of new metric creation.
+         * When custom reporters are set and
+         * org.apache.kafka.common.metrics.JmxReporter is needed, it has to be
+         * explicitly added to the list.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -350,7 +352,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -366,7 +368,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -421,10 +423,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -439,10 +443,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -546,7 +552,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -561,7 +568,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -609,10 +617,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether to allow doing manual commits via KafkaManualCommit. If this
-         * option is enabled then an instance of KafkaManualCommit is stored on
-         * the Exchange message header, which allows end users to access this
-         * API and perform manual offset commits via the Kafka consumer.
+         * Whether to allow manual commits with KafkaManualCommit. If enabled,
+         * the consumer stores a KafkaManualCommit in the CamelKafkaManualCommit
+         * header of each exchange (in batching mode, the one of the last
+         * record), and the route calls its commit() method to commit the offset
+         * of the record. Disable autoCommitEnable too, otherwise the Kafka
+         * consumer also commits the offsets in the background. How commit()
+         * commits is set by kafkaManualCommitFactory.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -627,10 +638,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether to allow doing manual commits via KafkaManualCommit. If this
-         * option is enabled then an instance of KafkaManualCommit is stored on
-         * the Exchange message header, which allows end users to access this
-         * API and perform manual offset commits via the Kafka consumer.
+         * Whether to allow manual commits with KafkaManualCommit. If enabled,
+         * the consumer stores a KafkaManualCommit in the CamelKafkaManualCommit
+         * header of each exchange (in batching mode, the one of the last
+         * record), and the route calls its commit() method to commit the offset
+         * of the record. Disable autoCommitEnable too, otherwise the Kafka
+         * consumer also commits the offsets in the background. How commit()
+         * commits is set by kafkaManualCommitFactory.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -645,10 +659,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * If true, periodically commit to ZooKeeper the offset of messages
-         * already fetched by the consumer. This committed offset will be used
-         * when the process fails as the position from which the new consumer
-         * will begin.
+         * Whether the Kafka consumer commits the offsets periodically in the
+         * background (enable.auto.commit), every autoCommitIntervalMs. Camel
+         * turns it off when offsetRepository is set or batching is enabled.
+         * When off, the offsets are committed by the route with
+         * allowManualCommit, by Camel to the offsetRepository, or by Camel
+         * after each batch in batching mode; otherwise no offsets are
+         * committed.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -663,10 +680,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * If true, periodically commit to ZooKeeper the offset of messages
-         * already fetched by the consumer. This committed offset will be used
-         * when the process fails as the position from which the new consumer
-         * will begin.
+         * Whether the Kafka consumer commits the offsets periodically in the
+         * background (enable.auto.commit), every autoCommitIntervalMs. Camel
+         * turns it off when offsetRepository is set or batching is enabled.
+         * When off, the offsets are committed by the route with
+         * allowManualCommit, by Camel to the offsetRepository, or by Camel
+         * after each batch in batching mode; otherwise no offsets are
+         * committed.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -681,8 +701,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The frequency in ms that the consumer offsets are committed to
-         * zookeeper.
+         * The frequency in milliseconds that the consumer offsets are
+         * auto-committed to Kafka if autoCommitEnable is set to true.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -697,8 +717,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The frequency in ms that the consumer offsets are committed to
-         * zookeeper.
+         * The frequency in milliseconds that the consumer offsets are
+         * auto-committed to Kafka if autoCommitEnable is set to true.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -734,12 +754,15 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether to use batching for processing or streaming. The default is
-         * false, which uses streaming. In streaming mode, then a single kafka
-         * record is processed per Camel exchange in the message body. In
-         * batching mode, then Camel groups many kafka records together as a
-         * List objects in the message body. The option maxPollRecords is used
-         * to define the number of records to group together in batching mode.
+         * Whether the consumer processes the records in batches instead of one
+         * exchange per record. The body of a batch exchange is a List with the
+         * exchanges of the records. A batch is processed when it has
+         * maxPollRecords records, when batchingIntervalMs has passed, or when a
+         * poll returns no records and pollTimeoutMs has passed since the batch
+         * was started. Batching turns off the Kafka auto commit: unless
+         * allowManualCommit or offsetRepository is set, Camel commits the
+         * offsets of a batch asynchronously when its exchange completes
+         * successfully.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -754,12 +777,15 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether to use batching for processing or streaming. The default is
-         * false, which uses streaming. In streaming mode, then a single kafka
-         * record is processed per Camel exchange in the message body. In
-         * batching mode, then Camel groups many kafka records together as a
-         * List objects in the message body. The option maxPollRecords is used
-         * to define the number of records to group together in batching mode.
+         * Whether the consumer processes the records in batches instead of one
+         * exchange per record. The body of a batch exchange is a List with the
+         * exchanges of the records. A batch is processed when it has
+         * maxPollRecords records, when batchingIntervalMs has passed, or when a
+         * poll returns no records and pollTimeoutMs has passed since the batch
+         * was started. Batching turns off the Kafka auto commit: unless
+         * allowManualCommit or offsetRepository is set, Camel commits the
+         * offsets of a batch asynchronously when its exchange completes
+         * successfully.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -774,14 +800,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * In consumer batching mode, then this option is specifying a time in
-         * millis, to trigger batch completion eager when the current batch size
-         * has not reached the maximum size defined by maxPollRecords. Notice
-         * the trigger is not exact at the given interval, as this can only
-         * happen between kafka polls (see pollTimeoutMs option). So for example
-         * setting this to 10000, then the trigger happens in the interval 10000
-         * + pollTimeoutMs. The default value for pollTimeoutMs is 5000, so this
-         * would mean a trigger interval at about every 15 seconds.
+         * In batching mode, the time in milliseconds after which an incomplete
+         * batch (fewer than maxPollRecords records) is processed. The check is
+         * done after each poll, so the batch is processed up to pollTimeoutMs
+         * later: with 10000 and the default pollTimeoutMs of 5000, an
+         * incomplete batch is processed after 10 to 15 seconds. If not set, an
+         * incomplete batch is processed only when a poll returns no records and
+         * pollTimeoutMs has passed since the batch was started.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -795,14 +820,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * In consumer batching mode, then this option is specifying a time in
-         * millis, to trigger batch completion eager when the current batch size
-         * has not reached the maximum size defined by maxPollRecords. Notice
-         * the trigger is not exact at the given interval, as this can only
-         * happen between kafka polls (see pollTimeoutMs option). So for example
-         * setting this to 10000, then the trigger happens in the interval 10000
-         * + pollTimeoutMs. The default value for pollTimeoutMs is 5000, so this
-         * would mean a trigger interval at about every 15 seconds.
+         * In batching mode, the time in milliseconds after which an incomplete
+         * batch (fewer than maxPollRecords records) is processed. The check is
+         * done after each poll, so the batch is processed up to pollTimeoutMs
+         * later: with 10000 and the default pollTimeoutMs of 5000, an
+         * incomplete batch is processed after 10 to 15 seconds. If not set, an
+         * incomplete batch is processed only when a poll returns no records and
+         * pollTimeoutMs has passed since the batch was started.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -817,19 +841,22 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * This options controls what happens when a consumer is processing an
-         * exchange and it fails. If the option is false then the consumer
-         * continues to the next message and processes it. If the option is true
-         * then the consumer breaks out. Using the default NoopCommitManager
-         * will cause the consumer to not commit the offset so that the message
-         * is re-attempted. The consumer should use the KafkaManualCommit to
-         * determine the best way to handle the message. Using either the
-         * SyncCommitManager or the AsyncCommitManager, the consumer will seek
-         * back to the offset of the message that caused a failure, and then
-         * re-attempt to process this message. However, this can lead to endless
-         * processing of the same message if it's bound to fail every time,
-         * e.g., a poison message. Therefore, it's recommended to deal with
-         * that, for example, by using Camel's error handler.
+         * Whether the consumer stops at the first exchange that fails (an
+         * exception that the error handler did not handle) and consumes that
+         * record again. If false, the consumer logs the failure with the
+         * exceptionHandler and goes on with the next record. If true, Camel
+         * commits the offsets of the records before the failed record (with
+         * allowManualCommit, only when kafkaManualCommitFactory is
+         * DefaultKafkaManualCommitFactory or
+         * DefaultKafkaManualAsyncCommitFactory; without it, only with
+         * offsetRepository; otherwise nothing is committed), closes the Kafka
+         * consumer and creates a new one, which polls again from the committed
+         * offset: the failed record is consumed again, and so are the records
+         * after the last commit. A record that always fails is consumed again
+         * and again, so handle such errors with the Camel error handler. In
+         * batching mode, nothing is committed with allowManualCommit, and
+         * without it the failed batch is committed, so it is not consumed
+         * again.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -844,19 +871,22 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * This options controls what happens when a consumer is processing an
-         * exchange and it fails. If the option is false then the consumer
-         * continues to the next message and processes it. If the option is true
-         * then the consumer breaks out. Using the default NoopCommitManager
-         * will cause the consumer to not commit the offset so that the message
-         * is re-attempted. The consumer should use the KafkaManualCommit to
-         * determine the best way to handle the message. Using either the
-         * SyncCommitManager or the AsyncCommitManager, the consumer will seek
-         * back to the offset of the message that caused a failure, and then
-         * re-attempt to process this message. However, this can lead to endless
-         * processing of the same message if it's bound to fail every time,
-         * e.g., a poison message. Therefore, it's recommended to deal with
-         * that, for example, by using Camel's error handler.
+         * Whether the consumer stops at the first exchange that fails (an
+         * exception that the error handler did not handle) and consumes that
+         * record again. If false, the consumer logs the failure with the
+         * exceptionHandler and goes on with the next record. If true, Camel
+         * commits the offsets of the records before the failed record (with
+         * allowManualCommit, only when kafkaManualCommitFactory is
+         * DefaultKafkaManualCommitFactory or
+         * DefaultKafkaManualAsyncCommitFactory; without it, only with
+         * offsetRepository; otherwise nothing is committed), closes the Kafka
+         * consumer and creates a new one, which polls again from the committed
+         * offset: the failed record is consumed again, and so are the records
+         * after the last commit. A record that always fails is consumed again
+         * and again, so handle such errors with the Camel error handler. In
+         * batching mode, nothing is committed with allowManualCommit, and
+         * without it the failed batch is committed, so it is not consumed
+         * again.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -908,8 +938,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum time, in milliseconds, that the code will wait for a
-         * synchronous commit to complete.
+         * The maximum time, in milliseconds, that a synchronous commit
+         * (commitSync) waits for the broker: the commit() of KafkaManualCommit
+         * with the default or the DefaultKafkaManualCommitFactory, and the
+         * commit of breakOnFirstError with that factory. When it expires, the
+         * commit fails with org.apache.kafka.common.errors.TimeoutException.
          * 
          * The option is a: <code>java.lang.Long</code> type.
          * 
@@ -924,8 +957,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum time, in milliseconds, that the code will wait for a
-         * synchronous commit to complete.
+         * The maximum time, in milliseconds, that a synchronous commit
+         * (commitSync) waits for the broker: the commit() of KafkaManualCommit
+         * with the default or the DefaultKafkaManualCommitFactory, and the
+         * commit of breakOnFirstError with that factory. When it expires, the
+         * commit fails with org.apache.kafka.common.errors.TimeoutException.
          * 
          * The option will be converted to a <code>java.lang.Long</code> type.
          * 
@@ -977,11 +1013,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The number of consumers that connect to kafka server. Each consumer
-         * is run on a separate thread that retrieves and process the incoming
-         * data. Each consumer is a member of the consumer group, so the
-         * consumers beyond the number of partitions of the topic (counting the
-         * consumers of all the application instances) get no records. With
+         * The number of Kafka consumers that the endpoint runs, each on its own
+         * thread with its own connection to the brokers. They are members of
+         * the same consumer group, so they share the partitions of the topic:
+         * the consumers beyond the number of partitions (counting the consumers
+         * of all the application instances) get no records. With
          * groupInstanceId, each consumer gets its own group instance id.
          * 
          * The option is a: <code>int</code> type.
@@ -997,11 +1033,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The number of consumers that connect to kafka server. Each consumer
-         * is run on a separate thread that retrieves and process the incoming
-         * data. Each consumer is a member of the consumer group, so the
-         * consumers beyond the number of partitions of the topic (counting the
-         * consumers of all the application instances) get no records. With
+         * The number of Kafka consumers that the endpoint runs, each on its own
+         * thread with its own connection to the brokers. They are members of
+         * the same consumer group, so they share the partitions of the topic:
+         * the consumers beyond the number of partitions (counting the consumers
+         * of all the application instances) get no records. With
          * groupInstanceId, each consumer gets its own group instance id.
          * 
          * The option will be converted to a <code>int</code> type.
@@ -1097,9 +1133,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of time the server will block before answering the
-         * fetch request if there isn't enough data to immediately satisfy
-         * fetch.min.bytes.
+         * The maximum time, in milliseconds, that the server blocks before
+         * answering a fetch request when there isn't enough data to immediately
+         * satisfy fetchMinBytes.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -1114,9 +1150,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of time the server will block before answering the
-         * fetch request if there isn't enough data to immediately satisfy
-         * fetch.min.bytes.
+         * The maximum time, in milliseconds, that the server blocks before
+         * answering a fetch request when there isn't enough data to immediately
+         * satisfy fetchMinBytes.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -1200,9 +1236,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The name of the server-side assignor to use when group.protocol is
-         * set to consumer. If not specified, the group coordinator will use the
-         * default assignor configured on the broker (group.consumer.assignors).
+         * The name of the server-side assignor to use when groupProtocol is set
+         * to consumer. If not specified, the group coordinator uses the default
+         * assignor configured on the broker (group.consumer.assignors).
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -1251,10 +1287,14 @@ public interface KafkaEndpointBuilderFactory {
          * The expected time between heartbeats to the consumer coordinator when
          * using Kafka's group management facilities. Heartbeats are used to
          * ensure that the consumer's session stays active and to facilitate
-         * rebalancing when new consumers join or leave the group. The value
-         * must be set lower than session.timeout.ms, but typically should be
-         * set no higher than 1/3 of that value. It can be adjusted even lower
-         * to control the expected time for normal rebalances.
+         * rebalancing when new consumers join or leave the group. This option
+         * is only used when groupProtocol is set to classic. In that case, the
+         * value must be set lower than sessionTimeoutMs, but typically should
+         * be set no higher than 1/3 of that value. It can be adjusted even
+         * lower to control the expected time for normal rebalances. When
+         * groupProtocol is set to consumer, the heartbeat interval is
+         * controlled by the broker with group.consumer.heartbeat.interval.ms,
+         * and this option is left out of the consumer configuration.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -1272,10 +1312,14 @@ public interface KafkaEndpointBuilderFactory {
          * The expected time between heartbeats to the consumer coordinator when
          * using Kafka's group management facilities. Heartbeats are used to
          * ensure that the consumer's session stays active and to facilitate
-         * rebalancing when new consumers join or leave the group. The value
-         * must be set lower than session.timeout.ms, but typically should be
-         * set no higher than 1/3 of that value. It can be adjusted even lower
-         * to control the expected time for normal rebalances.
+         * rebalancing when new consumers join or leave the group. This option
+         * is only used when groupProtocol is set to classic. In that case, the
+         * value must be set lower than sessionTimeoutMs, but typically should
+         * be set no higher than 1/3 of that value. It can be adjusted even
+         * lower to control the expected time for normal rebalances. When
+         * groupProtocol is set to consumer, the heartbeat interval is
+         * controlled by the broker with group.consumer.heartbeat.interval.ms,
+         * and this option is left out of the consumer configuration.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -1307,13 +1351,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of data per-partition the server will return. The
-         * maximum total memory used for a request will be #partitions *
-         * max.partition.fetch.bytes. This size must be at least as large as the
-         * maximum message size the server allows or else it is possible for the
-         * producer to send messages larger than the consumer can fetch. If that
-         * happens, the consumer can get stuck trying to fetch a large message
-         * on a certain partition.
+         * The maximum amount of data per-partition the server will return. This
+         * is not an absolute maximum, if the first record batch in the first
+         * non-empty partition of the fetch is larger than this value, the batch
+         * will still be returned to ensure that the consumer can make progress.
+         * The maximum record batch size accepted by the broker is defined via
+         * message.max.bytes (broker config) or max.message.bytes (topic
+         * config). See fetchMaxBytes for limiting the consumer request size.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -1328,13 +1372,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum amount of data per-partition the server will return. The
-         * maximum total memory used for a request will be #partitions *
-         * max.partition.fetch.bytes. This size must be at least as large as the
-         * maximum message size the server allows or else it is possible for the
-         * producer to send messages larger than the consumer can fetch. If that
-         * happens, the consumer can get stuck trying to fetch a large message
-         * on a certain partition.
+         * The maximum amount of data per-partition the server will return. This
+         * is not an absolute maximum, if the first record batch in the first
+         * non-empty partition of the fetch is larger than this value, the batch
+         * will still be returned to ensure that the consumer can make progress.
+         * The maximum record batch size accepted by the broker is defined via
+         * message.max.bytes (broker config) or max.message.bytes (topic
+         * config). See fetchMaxBytes for limiting the consumer request size.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -1359,6 +1403,7 @@ public interface KafkaEndpointBuilderFactory {
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
+         * Default: 300000
          * Group: consumer
          * 
          * @param maxPollIntervalMs the value to set
@@ -1379,6 +1424,7 @@ public interface KafkaEndpointBuilderFactory {
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
          * 
+         * Default: 300000
          * Group: consumer
          * 
          * @param maxPollIntervalMs the value to set
@@ -1389,7 +1435,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum number of records returned in a single call to poll().
+         * The maximum number of records returned in a single call to poll(). It
+         * does not change how much data the consumer fetches from the brokers.
+         * In batching mode, it is also the maximum number of records in a
+         * batch.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -1404,7 +1453,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum number of records returned in a single call to poll().
+         * The maximum number of records returned in a single call to poll(). It
+         * does not change how much data the consumer fetches from the brokers.
+         * In batching mode, it is also the maximum number of records in a
+         * batch.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -1420,8 +1472,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The offset repository to use to locally store the offset of each
-         * partition of the topic. Defining one will disable the autocommit.
+         * The repository (a StateRepository) in which the consumer stores the
+         * offset of each partition, under the key topic/partition, after it has
+         * processed the records of the partition. When a partition is assigned,
+         * the consumer seeks to the stored offset, so it resumes after the last
+         * stored record. Setting it turns off the Kafka auto commit, and
+         * without allowManualCommit the offsets are not committed to Kafka.
+         * seekTo is not used when it is set.
          * 
          * The option is a:
          * <code>org.apache.camel.spi.StateRepository&lt;java.lang.String,
@@ -1437,8 +1494,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The offset repository to use to locally store the offset of each
-         * partition of the topic. Defining one will disable the autocommit.
+         * The repository (a StateRepository) in which the consumer stores the
+         * offset of each partition, under the key topic/partition, after it has
+         * processed the records of the partition. When a partition is assigned,
+         * the consumer seeks to the stored offset, so it resumes after the last
+         * stored record. Setting it turns off the Kafka auto commit, and
+         * without allowManualCommit the offsets are not committed to Kafka.
+         * seekTo is not used when it is set.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.spi.StateRepository&lt;java.lang.String,
@@ -1454,13 +1516,19 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The class name of the partition assignment strategy that the client
-         * will use to distribute partition ownership amongst consumer instances
-         * when group management is used.
+         * The class names of the partition assignment strategies, ordered by
+         * preference, that the client will use to distribute partition
+         * ownership amongst consumer instances when group management is used.
+         * Multiple class names can be separated by comma. If not set, the Kafka
+         * default is used: org.apache.kafka.clients.consumer.RangeAssignor and
+         * org.apache.kafka.clients.consumer.CooperativeStickyAssignor. This
+         * uses the RangeAssignor, but allows upgrading to the
+         * CooperativeStickyAssignor with a single rolling restart that removes
+         * the RangeAssignor from the list. This option is only used when
+         * groupProtocol is set to classic.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
-         * Default: org.apache.kafka.clients.consumer.RangeAssignor
          * Group: consumer
          * 
          * @param partitionAssignor the value to set
@@ -1471,17 +1539,19 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * What to do if kafka threw an exception while polling for new
-         * messages. Will by default use the value from the component
-         * configuration unless an explicit value has been configured on the
-         * endpoint level. DISCARD will discard the message and continue to poll
-         * the next message. ERROR_HANDLER will use Camel's error handler to
-         * process the exception, and afterwards continue to poll the next
-         * message. RECONNECT will re-connect the consumer and try polling the
-         * message again. RETRY will let the consumer retry poll the same
-         * message again. STOP will stop the consumer (it has to be manually
-         * started/restarted if the consumer should be able to consume messages
-         * again).
+         * What to do when the Kafka consumer throws an exception while polling,
+         * for example for a record that cannot be deserialized. DISCARD logs it
+         * and polls again. ERROR_HANDLER routes the exception to the Camel
+         * error handler of the route and polls again, but stops the consumer on
+         * an authentication or authorization error. RECONNECT closes the Kafka
+         * consumer and creates a new one, which polls again from the committed
+         * offset, but stops the consumer on an authentication error. RETRY
+         * polls again with the same Kafka consumer. STOP stops the consumer:
+         * restart the route to consume again. DISCARD and ERROR_HANDLER skip a
+         * record that cannot be deserialized (the consumer seeks to the next
+         * offset); the other exceptions do not move the offsets. Not used when
+         * the component has a pollExceptionStrategy or a
+         * pollExceptionStrategyFactory.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.PollOnError</code> type.
@@ -1497,17 +1567,19 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * What to do if kafka threw an exception while polling for new
-         * messages. Will by default use the value from the component
-         * configuration unless an explicit value has been configured on the
-         * endpoint level. DISCARD will discard the message and continue to poll
-         * the next message. ERROR_HANDLER will use Camel's error handler to
-         * process the exception, and afterwards continue to poll the next
-         * message. RECONNECT will re-connect the consumer and try polling the
-         * message again. RETRY will let the consumer retry poll the same
-         * message again. STOP will stop the consumer (it has to be manually
-         * started/restarted if the consumer should be able to consume messages
-         * again).
+         * What to do when the Kafka consumer throws an exception while polling,
+         * for example for a record that cannot be deserialized. DISCARD logs it
+         * and polls again. ERROR_HANDLER routes the exception to the Camel
+         * error handler of the route and polls again, but stops the consumer on
+         * an authentication or authorization error. RECONNECT closes the Kafka
+         * consumer and creates a new one, which polls again from the committed
+         * offset, but stops the consumer on an authentication error. RETRY
+         * polls again with the same Kafka consumer. STOP stops the consumer:
+         * restart the route to consume again. DISCARD and ERROR_HANDLER skip a
+         * record that cannot be deserialized (the consumer seeks to the next
+         * offset); the other exceptions do not move the offsets. Not used when
+         * the component has a pollExceptionStrategy or a
+         * pollExceptionStrategyFactory.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.PollOnError</code> type.
@@ -1523,7 +1595,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The timeout used when polling the KafkaConsumer.
+         * The maximum time, in milliseconds, that each poll() of the Kafka
+         * consumer waits for records when none are available. In batching mode,
+         * an incomplete batch is also processed when a poll returns no records
+         * and this time has passed since the batch was started.
          * 
          * The option is a: <code>java.lang.Long</code> type.
          * 
@@ -1538,7 +1613,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The timeout used when polling the KafkaConsumer.
+         * The maximum time, in milliseconds, that each poll() of the Kafka
+         * consumer waits for records when none are available. In batching mode,
+         * an incomplete batch is also processed when a poll returns no records
+         * and this time has passed since the batch was started.
          * 
          * The option will be converted to a <code>java.lang.Long</code> type.
          * 
@@ -1593,9 +1671,14 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Set if KafkaConsumer should read from the beginning or the end on
-         * startup: SeekPolicy.BEGINNING: read from the beginning.
-         * SeekPolicy.END: read from the end.
+         * Seeks the consumer to the beginning (BEGINNING) or to the end (END)
+         * of each partition that is assigned to it, regardless of the committed
+         * offset: BEGINNING reads all the records of the partition again, END
+         * skips the records that are already there. The seek is done on every
+         * partition assignment: when the consumer starts, after a rebalance,
+         * and when the consumer reconnects (for example after breakOnFirstError
+         * or with pollOnError RECONNECT). Not used when offsetRepository is
+         * set.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.SeekPolicy</code> type.
@@ -1610,9 +1693,14 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Set if KafkaConsumer should read from the beginning or the end on
-         * startup: SeekPolicy.BEGINNING: read from the beginning.
-         * SeekPolicy.END: read from the end.
+         * Seeks the consumer to the beginning (BEGINNING) or to the end (END)
+         * of each partition that is assigned to it, regardless of the committed
+         * offset: BEGINNING reads all the records of the partition again, END
+         * skips the records that are already there. The seek is done on every
+         * partition assignment: when the consumer starts, after a rebalance,
+         * and when the consumer reconnects (for example after breakOnFirstError
+         * or with pollOnError RECONNECT). Not used when offsetRepository is
+         * set.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.SeekPolicy</code> type.
@@ -1627,8 +1715,18 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The timeout used to detect failures when using Kafka's group
-         * management facilities.
+         * The timeout used to detect client failures when using Kafka's group
+         * management facility. The client sends periodic heartbeats to indicate
+         * its liveness to the broker. If no heartbeats are received by the
+         * broker before the expiration of this session timeout, then the broker
+         * will remove this client from the group and initiate a rebalance. Note
+         * that the value must be in the allowable range as configured in the
+         * broker configuration by group.min.session.timeout.ms and
+         * group.max.session.timeout.ms. This option is only used when
+         * groupProtocol is set to classic. When groupProtocol is set to
+         * consumer, the session timeout is controlled by the broker with
+         * group.consumer.session.timeout.ms, and this option is left out of the
+         * consumer configuration.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -1643,8 +1741,18 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The timeout used to detect failures when using Kafka's group
-         * management facilities.
+         * The timeout used to detect client failures when using Kafka's group
+         * management facility. The client sends periodic heartbeats to indicate
+         * its liveness to the broker. If no heartbeats are received by the
+         * broker before the expiration of this session timeout, then the broker
+         * will remove this client from the group and initiate a rebalance. Note
+         * that the value must be in the allowable range as configured in the
+         * broker configuration by group.min.session.timeout.ms and
+         * group.max.session.timeout.ms. This option is only used when
+         * groupProtocol is set to classic. When groupProtocol is set to
+         * consumer, the session timeout is controlled by the broker with
+         * group.consumer.session.timeout.ms, and this option is left out of the
+         * consumer configuration.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -1702,8 +1810,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether the topic is a pattern (regular expression). This can be used
-         * to subscribe to dynamic number of topics matching the pattern.
+         * Whether the topic is a regular expression (java.util.regex.Pattern):
+         * the consumer subscribes to every topic whose name matches it, also to
+         * the topics created later, which the Kafka consumer finds when it
+         * refreshes its metadata (see metadataMaxAgeMs).
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -1718,8 +1828,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether the topic is a pattern (regular expression). This can be used
-         * to subscribe to dynamic number of topics matching the pattern.
+         * Whether the topic is a regular expression (java.util.regex.Pattern):
+         * the consumer subscribes to every topic whose name matches it, also to
+         * the topics created later, which the Kafka consumer finds when it
+         * refreshes its metadata (see metadataMaxAgeMs).
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -1750,13 +1862,14 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets interceptors for producer or consumers. Producer interceptors
-         * have to be classes implementing
-         * org.apache.kafka.clients.producer.ProducerInterceptor Consumer
-         * interceptors have to be classes implementing
-         * org.apache.kafka.clients.consumer.ConsumerInterceptor Note that if
-         * you use Producer interceptor on a consumer it will throw a class cast
-         * exception in runtime.
+         * Comma-separated class names of Kafka interceptors
+         * (interceptor.classes), set on both the Kafka producer and the Kafka
+         * consumer of the endpoint. A producer interceptor implements
+         * org.apache.kafka.clients.producer.ProducerInterceptor, a consumer
+         * interceptor org.apache.kafka.clients.consumer.ConsumerInterceptor. A
+         * Kafka client fails to start (KafkaException) when the list has an
+         * interceptor of the other kind, so use it on an endpoint that only
+         * produces or only consumes.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -1899,10 +2012,11 @@ public interface KafkaEndpointBuilderFactory {
          * (typically operating system usernames). The rules are evaluated in
          * order, and the first rule that matches a principal name is used to
          * map it to a short name. Any later rules in the list are ignored. By
-         * default, principal names of the form {username}/{hostname}{REALM} are
-         * mapped to {username}. For more details on the format, please see the
-         * Security Authorization and ACLs documentation (at the Apache Kafka
-         * project website). Multiple values can be separated by comma.
+         * default, principal names made of a username, a hostname and a
+         * Kerberos realm are mapped to the username. For more details on the
+         * format, please see the Security Authorization and ACLs documentation
+         * (at the Apache Kafka project website). Multiple values can be
+         * separated by comma.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -2288,11 +2402,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option is a:
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -2307,11 +2422,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -2327,15 +2443,15 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The list of protocols enabled for SSL connections. The default is
-         * TLSv1.2,TLSv1.3 when running with Java 11 or newer, TLSv1.2
-         * otherwise. With the default value for Java 11, clients and servers
-         * will prefer TLSv1.3 if both support it and fallback to TLSv1.2
-         * otherwise (assuming both support at least TLSv1.2). This default
-         * should be fine for most cases. Also see the config documentation for
-         * SslProtocol.
+         * TLSv1.2,TLSv1.3. This means that clients and servers will prefer
+         * TLSv1.3 if both support it and fallback to TLSv1.2 otherwise
+         * (assuming both support at least TLSv1.2). This default should be fine
+         * for most use cases. Also see the documentation of sslProtocol to
+         * understand how it can impact the TLS version negotiation behavior.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.2,TLSv1.3
          * Group: security
          * 
          * @param sslEnabledProtocols the value to set
@@ -2428,7 +2544,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The file format of the key store file. This is optional for the
-         * client. The default value is JKS.
+         * client. The supported values are JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -2444,18 +2560,17 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The SSL protocol used to generate the SSLContext. The default is
-         * TLSv1.3 when running with Java 11 or newer, TLSv1.2 otherwise. This
-         * value should be fine for most use cases. Allowed values in recent
-         * JVMs are TLSv1.2 and TLSv1.3. TLS, TLSv1.1, SSL, SSLv2 and SSLv3 may
-         * be supported in older JVMs, but their usage is discouraged due to
-         * known security vulnerabilities. With the default value for this
-         * config and sslEnabledProtocols, clients will downgrade to TLSv1.2 if
-         * the server does not support TLSv1.3. If this config is set to
-         * TLSv1.2, clients will not use TLSv1.3 even if it is one of the values
-         * in sslEnabledProtocols and the server only supports TLSv1.3.
+         * TLSv1.3, which should be fine for most use cases. A typical
+         * alternative to the default is TLSv1.2. Allowed values for this config
+         * are dependent on the JVM. Clients using the defaults for this config
+         * and sslEnabledProtocols will downgrade to TLSv1.2 if the server does
+         * not support TLSv1.3. If this config is set to TLSv1.2, however,
+         * clients will not use TLSv1.3 even if it is one of the values in
+         * sslEnabledProtocols and the server only supports TLSv1.3.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.3
          * Group: security
          * 
          * @param sslProtocol the value to set
@@ -2529,7 +2644,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The file format of the trust store file. The default value is JKS.
+         * The file format of the trust store file. The supported values are
+         * JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -2701,11 +2817,18 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating KafkaManualCommit instances. This allows
-         * to plugin a custom factory to create custom KafkaManualCommit
-         * instances in case special logic is needed when doing manual commits
-         * that deviates from the default implementation that comes out of the
-         * box.
+         * The factory that creates the KafkaManualCommit of each exchange when
+         * allowManualCommit is enabled, which also selects how the offsets are
+         * committed. With DefaultKafkaManualCommitFactory, commit() commits
+         * synchronously (commitSync). With
+         * DefaultKafkaManualAsyncCommitFactory, commit() records the offset and
+         * the consumer thread commits it asynchronously (commitAsync) before
+         * its next poll, so commit() can be called from another thread. With
+         * these two, breakOnFirstError also commits the records before the
+         * failed record (not in batching mode). When not set, commit() commits
+         * synchronously. When not set, or with a custom factory (which creates
+         * custom KafkaManualCommit instances), Camel commits no offsets of its
+         * own, also not for breakOnFirstError.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.consumer.KafkaManualCommitFactory</code> type.
@@ -2720,11 +2843,18 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating KafkaManualCommit instances. This allows
-         * to plugin a custom factory to create custom KafkaManualCommit
-         * instances in case special logic is needed when doing manual commits
-         * that deviates from the default implementation that comes out of the
-         * box.
+         * The factory that creates the KafkaManualCommit of each exchange when
+         * allowManualCommit is enabled, which also selects how the offsets are
+         * committed. With DefaultKafkaManualCommitFactory, commit() commits
+         * synchronously (commitSync). With
+         * DefaultKafkaManualAsyncCommitFactory, commit() records the offset and
+         * the consumer thread commits it asynchronously (commitAsync) before
+         * its next poll, so commit() can be called from another thread. With
+         * these two, breakOnFirstError also commits the records before the
+         * failed record (not in batching mode). When not set, commit() commits
+         * synchronously. When not set, or with a custom factory (which creates
+         * custom KafkaManualCommit instances), Camel commits no offsets of its
+         * own, also not for breakOnFirstError.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.consumer.KafkaManualCommitFactory</code> type.
@@ -2739,11 +2869,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaConsumer and
-         * org.apache.kafka.clients.producer.KafkaProducer instances. This
-         * allows to configure a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * The factory that creates the Kafka clients
+         * (org.apache.kafka.clients.consumer.KafkaConsumer and
+         * org.apache.kafka.clients.producer.KafkaProducer) from the properties
+         * of the endpoint, and gives their bootstrap servers, for example to
+         * create clients that extend the Kafka clients. The default
+         * DefaultKafkaClientFactory creates the Kafka clients and uses the
+         * brokers option.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.KafkaClientFactory</code>
@@ -2759,11 +2891,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaConsumer and
-         * org.apache.kafka.clients.producer.KafkaProducer instances. This
-         * allows to configure a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * The factory that creates the Kafka clients
+         * (org.apache.kafka.clients.consumer.KafkaConsumer and
+         * org.apache.kafka.clients.producer.KafkaProducer) from the properties
+         * of the endpoint, and gives their bootstrap servers, for example to
+         * create clients that extend the Kafka clients. The default
+         * DefaultKafkaClientFactory creates the Kafka clients and uses the
+         * brokers option.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.KafkaClientFactory</code>
@@ -2779,7 +2913,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets whether synchronous processing should be strictly used.
+         * Whether the producer sends synchronously: the routing thread sends
+         * the records and waits until Kafka has acknowledged them, and no
+         * worker pool is used. If false, the producer is asynchronous: the
+         * routing of the exchange continues on the worker pool when Kafka has
+         * acknowledged the records.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -2794,7 +2932,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets whether synchronous processing should be strictly used.
+         * Whether the producer sends synchronously: the routing thread sends
+         * the records and waits until Kafka has acknowledged them, and no
+         * worker pool is used. If false, the producer is asynchronous: the
+         * routing of the exchange continues on the worker pool when Kafka has
+         * acknowledged the records.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -2826,7 +2968,7 @@ public interface KafkaEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -2850,7 +2992,7 @@ public interface KafkaEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -3048,9 +3190,11 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * A list of classes to use as metrics reporters. Implementing the
-         * MetricReporter interface allows plugging in classes that will be
-         * notified of new metric creation. The JmxReporter is always included
-         * to register JMX statistics.
+         * org.apache.kafka.common.metrics.MetricsReporter interface allows
+         * plugging in classes that will be notified of new metric creation.
+         * When custom reporters are set and
+         * org.apache.kafka.common.metrics.JmxReporter is needed, it has to be
+         * explicitly added to the list.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -3127,7 +3271,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3143,7 +3287,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3198,10 +3342,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3216,10 +3362,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3323,7 +3471,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3338,7 +3487,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3386,12 +3536,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * If this feature is enabled and a single element of a batch is an
-         * Exchange or Message, the producer will generate individual kafka
-         * header values for it by using the batch Message to determine the
-         * values. Normal behavior consists of always using the same header
-         * values (which are determined by the parent Exchange which contains
-         * the Iterable or Iterator).
+         * When the producer sends each element of an Iterable or Iterator body
+         * as a record (see useIterator), whether the Kafka headers of the
+         * record of an element that is an Exchange or a Message are made from
+         * the headers of that element. If false, every record gets the headers
+         * of the message that holds the body.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -3406,12 +3555,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * If this feature is enabled and a single element of a batch is an
-         * Exchange or Message, the producer will generate individual kafka
-         * header values for it by using the batch Message to determine the
-         * values. Normal behavior consists of always using the same header
-         * values (which are determined by the parent Exchange which contains
-         * the Iterable or Iterator).
+         * When the producer sends each element of an Iterable or Iterator body
+         * as a record (see useIterator), whether the Kafka headers of the
+         * record of an element that is an Exchange or a Message are made from
+         * the headers of that element. If false, every record gets the headers
+         * of the message that holds the body.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -3428,13 +3576,13 @@ public interface KafkaEndpointBuilderFactory {
         /**
          * The total bytes of memory the producer can use to buffer records
          * waiting to be sent to the server. If records are sent faster than
-         * they can be delivered to the server, the producer will either block
-         * or throw an exception based on the preference specified by
-         * block.on.buffer.full.This setting should correspond roughly to the
-         * total memory the producer will use, but is not a hard bound since not
-         * all memory the producer uses is used for buffering. Some additional
-         * memory will be used for compression (if compression is enabled) as
-         * well as for maintaining in-flight requests.
+         * they can be delivered to the server, the producer will block for
+         * maxBlockMs after which it will fail with an exception. This setting
+         * should correspond roughly to the total memory the producer will use,
+         * but is not a hard bound since not all memory the producer uses is
+         * used for buffering. Some additional memory will be used for
+         * compression (if compression is enabled) as well as for maintaining
+         * in-flight requests.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3451,13 +3599,13 @@ public interface KafkaEndpointBuilderFactory {
         /**
          * The total bytes of memory the producer can use to buffer records
          * waiting to be sent to the server. If records are sent faster than
-         * they can be delivered to the server, the producer will either block
-         * or throw an exception based on the preference specified by
-         * block.on.buffer.full.This setting should correspond roughly to the
-         * total memory the producer will use, but is not a hard bound since not
-         * all memory the producer uses is used for buffering. Some additional
-         * memory will be used for compression (if compression is enabled) as
-         * well as for maintaining in-flight requests.
+         * they can be delivered to the server, the producer will block for
+         * maxBlockMs after which it will fail with an exception. This setting
+         * should correspond roughly to the total memory the producer will use,
+         * but is not a hard bound since not all memory the producer uses is
+         * used for buffering. Some additional memory will be used for
+         * compression (if compression is enabled) as well as for maintaining
+         * in-flight requests.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3494,7 +3642,12 @@ public interface KafkaEndpointBuilderFactory {
          * to send() returns. This limits the total time that a record will be
          * delayed prior to sending, the time to await acknowledgement from the
          * broker (if expected), and the time allowed for retriable send
-         * failures.
+         * failures. The producer may report failure to send a record earlier
+         * than this config if either an unrecoverable error is encountered, the
+         * retries have been exhausted, or the record is added to a batch which
+         * reached an earlier delivery expiration deadline. The value of this
+         * config should be greater than or equal to the sum of requestTimeoutMs
+         * and lingerMs.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3513,7 +3666,12 @@ public interface KafkaEndpointBuilderFactory {
          * to send() returns. This limits the total time that a record will be
          * delayed prior to sending, the time to await acknowledgement from the
          * broker (if expected), and the time allowed for retriable send
-         * failures.
+         * failures. The producer may report failure to send a record earlier
+         * than this config if either an unrecoverable error is encountered, the
+         * retries have been exhausted, or the record is added to a batch which
+         * reached an earlier delivery expiration deadline. The value of this
+         * config should be greater than or equal to the sum of requestTimeoutMs
+         * and lingerMs.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3579,8 +3737,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * To use a custom KafkaHeaderSerializer to serialize kafka headers
-         * values.
+         * The KafkaHeaderSerializer that converts the values of the Camel
+         * headers that the headerFilterStrategy lets through into the values of
+         * the Kafka record headers. The default DefaultKafkaHeaderSerializer
+         * writes a String or a Boolean as text, a Long, Integer or Double as
+         * its bytes, keeps a byte[], converts other values to byte[] with the
+         * Camel type converter, and leaves out a header that it cannot convert.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.serde.KafkaHeaderSerializer</code> type.
@@ -3595,8 +3757,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * To use a custom KafkaHeaderSerializer to serialize kafka headers
-         * values.
+         * The KafkaHeaderSerializer that converts the values of the Camel
+         * headers that the headerFilterStrategy lets through into the values of
+         * the Kafka record headers. The default DefaultKafkaHeaderSerializer
+         * writes a String or a Boolean as text, a Long, Integer or Double as
+         * its bytes, keeps a byte[], converts other values to byte[] with the
+         * Camel type converter, and leaves out a header that it cannot convert.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.serde.KafkaHeaderSerializer</code> type.
@@ -3611,9 +3777,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The record key (or null if no key is specified). If this option has
-         * been configured then it take precedence over header
-         * KafkaConstants#KEY.
+         * The key of the records, converted for the keySerializer. It takes
+         * precedence over the CamelKafkaKey header, except for an element of an
+         * Iterable body (see useIterator) that is an Exchange or a Message with
+         * that header.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -3627,8 +3794,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The serializer class for keys (defaults to the same as for messages
-         * if nothing is given).
+         * The serializer class for keys. It must implement the
+         * org.apache.kafka.common.serialization.Serializer interface.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -3653,14 +3820,17 @@ public interface KafkaEndpointBuilderFactory {
          * will wait for up to the given delay to allow other records to be sent
          * so that they can be batched together. This can be thought of as
          * analogous to Nagle's algorithm in TCP. This setting gives the upper
-         * bound on the delay for batching: once we get batch.size worth of
-         * records for a partition, it will be sent immediately regardless of
+         * bound on the delay for batching: once we get producerBatchSize worth
+         * of records for a partition, it will be sent immediately regardless of
          * this setting, however, if we have fewer than this many bytes
          * accumulated for this partition, we will 'linger' for the specified
-         * time waiting for more records to show up. This setting defaults to 0
-         * (i.e., no delay). Setting linger.ms=5, for example, would have the
+         * time waiting for more records to show up. This setting defaults to 5
+         * (i.e., 5ms delay). Increasing it to 50, for example, would have the
          * effect of reducing the number of requests sent but would add up to
-         * 5ms of latency to records sent in the absence of load.
+         * 50ms of latency to records sent in the absence of load. The default
+         * changed from 0 to 5 in Apache Kafka 4.0 as the efficiency gains from
+         * larger batches typically result in similar or lower producer latency
+         * despite the increased linger.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3685,14 +3855,17 @@ public interface KafkaEndpointBuilderFactory {
          * will wait for up to the given delay to allow other records to be sent
          * so that they can be batched together. This can be thought of as
          * analogous to Nagle's algorithm in TCP. This setting gives the upper
-         * bound on the delay for batching: once we get batch.size worth of
-         * records for a partition, it will be sent immediately regardless of
+         * bound on the delay for batching: once we get producerBatchSize worth
+         * of records for a partition, it will be sent immediately regardless of
          * this setting, however, if we have fewer than this many bytes
          * accumulated for this partition, we will 'linger' for the specified
-         * time waiting for more records to show up. This setting defaults to 0
-         * (i.e., no delay). Setting linger.ms=5, for example, would have the
+         * time waiting for more records to show up. This setting defaults to 5
+         * (i.e., 5ms delay). Increasing it to 50, for example, would have the
          * effect of reducing the number of requests sent but would add up to
-         * 5ms of latency to records sent in the absence of load.
+         * 50ms of latency to records sent in the absence of load. The default
+         * changed from 0 to 5 in Apache Kafka 4.0 as the efficiency gains from
+         * larger batches typically result in similar or lower producer latency
+         * despite the increased linger.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3759,8 +3932,14 @@ public interface KafkaEndpointBuilderFactory {
         /**
          * The maximum number of unacknowledged requests the client will send on
          * a single connection before blocking. Note that if this setting is set
-         * to be greater than 1 and there are failed sends, there is a risk of
-         * message re-ordering due to retries (i.e., if retries are enabled).
+         * to be greater than 1 and enableIdempotence is set to false, there is
+         * a risk of message reordering after a failed send due to retries
+         * (i.e., if retries are enabled); if retries are disabled or if
+         * enableIdempotence is set to true, ordering will be preserved.
+         * Additionally, enabling idempotence requires the value of this setting
+         * to be less than or equal to 5, because the broker only retains at
+         * most 5 batches for each producer. If the value is more than 5,
+         * previous batches may be removed on the broker side.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3777,8 +3956,14 @@ public interface KafkaEndpointBuilderFactory {
         /**
          * The maximum number of unacknowledged requests the client will send on
          * a single connection before blocking. Note that if this setting is set
-         * to be greater than 1 and there are failed sends, there is a risk of
-         * message re-ordering due to retries (i.e., if retries are enabled).
+         * to be greater than 1 and enableIdempotence is set to false, there is
+         * a risk of message reordering after a failed send due to retries
+         * (i.e., if retries are enabled); if retries are disabled or if
+         * enableIdempotence is set to true, ordering will be preserved.
+         * Additionally, enabling idempotence requires the value of this setting
+         * to be less than or equal to 5, because the broker only retains at
+         * most 5 batches for each producer. If the value is more than 5,
+         * previous batches may be removed on the broker side.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3794,11 +3979,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum size of a request. This is also effectively a cap on the
-         * maximum record size. Note that the server has its own cap on record
-         * size which may be different from this. This setting will limit the
+         * The maximum size of a request in bytes. This setting will limit the
          * number of record batches the producer will send in a single request
-         * to avoid sending huge requests.
+         * to avoid sending huge requests. This is also effectively a cap on the
+         * maximum uncompressed record batch size. Note that the server has its
+         * own cap on the record batch size (after compression if compression is
+         * enabled) which may be different from this.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3813,11 +3999,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The maximum size of a request. This is also effectively a cap on the
-         * maximum record size. Note that the server has its own cap on record
-         * size which may be different from this. This setting will limit the
+         * The maximum size of a request in bytes. This setting will limit the
          * number of record batches the producer will send in a single request
-         * to avoid sending huge requests.
+         * to avoid sending huge requests. This is also effectively a cap on the
+         * maximum uncompressed record batch size. Note that the server has its
+         * own cap on the record batch size (after compression if compression is
+         * enabled) which may be different from this.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -3833,8 +4020,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The partitioner class for partitioning messages amongst sub-topics.
-         * The default partitioner is based on the hash of the key.
+         * The partitioner class that determines which partition to send a
+         * record to. If not set, the default partitioning logic is used: a
+         * record with a key goes to a partition chosen by a hash of the key,
+         * and a record without a key goes to a sticky partition that changes
+         * when at least producerBatchSize bytes have been produced to it. A
+         * custom partitioner implements the
+         * org.apache.kafka.clients.producer.Partitioner interface.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -3848,8 +4040,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether the message keys should be ignored when computing the
-         * partition. This setting has effect only when partitioner is not set.
+         * Whether the default partitioning logic ignores the record keys
+         * (partitioner.ignore.keys): if true, a record with a key goes to a
+         * partition as a record without a key does, instead of to the partition
+         * of the hash of its key. No effect when partitioner is set.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -3864,8 +4058,10 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether the message keys should be ignored when computing the
-         * partition. This setting has effect only when partitioner is not set.
+         * Whether the default partitioning logic ignores the record keys
+         * (partitioner.ignore.keys): if true, a record with a key goes to a
+         * partition as a record without a key does, instead of to the partition
+         * of the hash of its key. No effect when partitioner is set.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -3880,9 +4076,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The partition to which the record will be sent (or null if no
-         * partition was specified). If this option has been configured then it
-         * take precedence over header KafkaConstants#PARTITION_KEY.
+         * The partition to send the records to. It takes precedence over the
+         * CamelKafkaPartitionKey header. If neither is set, the partitioner
+         * chooses the partition.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -3896,9 +4092,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The partition to which the record will be sent (or null if no
-         * partition was specified). If this option has been configured then it
-         * take precedence over header KafkaConstants#PARTITION_KEY.
+         * The partition to send the records to. It takes precedence over the
+         * CamelKafkaPartitionKey header. If neither is set, the partitioner
+         * chooses the partition.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -4035,9 +4231,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time the broker will wait trying to meet the
-         * request.required.acks requirement before sending back an error to the
-         * client.
+         * The configuration controls the maximum amount of time the client will
+         * wait for the response of a request. If the response is not received
+         * before the timeout elapses, the client will resend the request if
+         * necessary or fail the request if retries are exhausted. This should
+         * be larger than replica.lag.time.max.ms (a broker configuration) to
+         * reduce the possibility of message duplication due to unnecessary
+         * producer retries.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -4052,9 +4252,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time the broker will wait trying to meet the
-         * request.required.acks requirement before sending back an error to the
-         * client.
+         * The configuration controls the maximum amount of time the client will
+         * wait for the response of a request. If the response is not received
+         * before the timeout elapses, the client will resend the request if
+         * necessary or fail the request if retries are exhausted. This should
+         * be larger than replica.lag.time.max.ms (a broker configuration) to
+         * reduce the possibility of message duplication due to unnecessary
+         * producer retries.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -4070,22 +4274,25 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
+         * Number of times to retry a request that fails with a transient error.
          * Setting a value greater than zero will cause the client to resend any
-         * record that has failed to be sent due to a potentially transient
-         * error. Note that this retry is no different from if the client
-         * re-sending the record upon receiving the error. Produce requests will
-         * be failed before the number of retries has been exhausted if the
-         * timeout configured by delivery.timeout.ms expires first before
-         * successful acknowledgement. Users should generally prefer to leave
-         * this config unset and instead use delivery.timeout.ms to control
-         * retry behavior. Enabling idempotence requires this config value to be
+         * record whose send fails with a potentially transient error. Requests
+         * will be retried this many times until they succeed, fail with a
+         * non-transient error, or the deliveryTimeoutMs expires. Note that this
+         * automatic retry will simply resend the same record upon receiving the
+         * error. Setting a value of zero will disable this automatic retry
+         * behaviour, so that the transient errors will be propagated to the
+         * application to be handled. Users should generally prefer to leave
+         * this config unset and instead use deliveryTimeoutMs to control retry
+         * behavior. Enabling idempotence requires this config value to be
          * greater than 0. If conflicting configurations are set and idempotence
          * is not explicitly enabled, idempotence is disabled. Allowing retries
          * while setting enable.idempotence to false and
-         * max.in.flight.requests.per.connection to 1 will potentially change
-         * the ordering of records, because if two batches are sent to a single
-         * partition, and the first fails and is retried but the second
-         * succeeds; then the records in the second batch may appear first.
+         * max.in.flight.requests.per.connection to greater than 1 will
+         * potentially change the ordering of records, because if two batches
+         * are sent to a single partition, and the first fails and is retried
+         * but the second succeeds; then the records in the second batch may
+         * appear first.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -4099,22 +4306,25 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
+         * Number of times to retry a request that fails with a transient error.
          * Setting a value greater than zero will cause the client to resend any
-         * record that has failed to be sent due to a potentially transient
-         * error. Note that this retry is no different from if the client
-         * re-sending the record upon receiving the error. Produce requests will
-         * be failed before the number of retries has been exhausted if the
-         * timeout configured by delivery.timeout.ms expires first before
-         * successful acknowledgement. Users should generally prefer to leave
-         * this config unset and instead use delivery.timeout.ms to control
-         * retry behavior. Enabling idempotence requires this config value to be
+         * record whose send fails with a potentially transient error. Requests
+         * will be retried this many times until they succeed, fail with a
+         * non-transient error, or the deliveryTimeoutMs expires. Note that this
+         * automatic retry will simply resend the same record upon receiving the
+         * error. Setting a value of zero will disable this automatic retry
+         * behaviour, so that the transient errors will be propagated to the
+         * application to be handled. Users should generally prefer to leave
+         * this config unset and instead use deliveryTimeoutMs to control retry
+         * behavior. Enabling idempotence requires this config value to be
          * greater than 0. If conflicting configurations are set and idempotence
          * is not explicitly enabled, idempotence is disabled. Allowing retries
          * while setting enable.idempotence to false and
-         * max.in.flight.requests.per.connection to 1 will potentially change
-         * the ordering of records, because if two batches are sent to a single
-         * partition, and the first fails and is retried but the second
-         * succeeds; then the records in the second batch may appear first.
+         * max.in.flight.requests.per.connection to greater than 1 will
+         * potentially change the ordering of records, because if two batches
+         * are sent to a single partition, and the first fails and is retried
+         * but the second succeeds; then the records in the second batch may
+         * appear first.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -4129,9 +4339,14 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Indicates to create a transactional.id kafka property by using the
-         * endpoint id and route id. This property is ignored in case there is
-         * transactional.id kafka property or the transactionalId parameter.
+         * Whether the producer is transactional, with a transactional.id that
+         * Camel makes from the id of the endpoint (endpoint followed by a
+         * number, in the order in which Camel creates the endpoints) and the
+         * route id. Each exchange sends its records in a Kafka transaction that
+         * is committed when the exchange completes, or aborted when it fails.
+         * Set transactionalId for an id that stays the same across restarts.
+         * Not used when transactionalId or the transactional.id additional
+         * property is set.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -4146,9 +4361,14 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Indicates to create a transactional.id kafka property by using the
-         * endpoint id and route id. This property is ignored in case there is
-         * transactional.id kafka property or the transactionalId parameter.
+         * Whether the producer is transactional, with a transactional.id that
+         * Camel makes from the id of the endpoint (endpoint followed by a
+         * number, in the order in which Camel creates the endpoints) and the
+         * route id. Each exchange sends its records in a Kafka transaction that
+         * is committed when the exchange completes, or aborted when it fails.
+         * Set transactionalId for an id that stays the same across restarts.
+         * Not used when transactionalId or the transactional.id additional
+         * property is set.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -4163,9 +4383,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Enable the kafka producer to be a transactional one by setting the
-         * transactional.id property. In case this property is used, the
-         * transacted parameter is ignored.
+         * The transactional.id of the producer, which makes it a transactional
+         * producer: each exchange sends its records in a Kafka transaction that
+         * is committed when the exchange completes, or aborted when it fails.
+         * Use an id that is unique to the producer and stays the same across
+         * restarts. When it is set, transacted is not used. With exactlyOnce,
+         * Camel appends the route id.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -4217,7 +4440,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The serializer class for messages.
+         * The serializer class for values (the message body). It must implement
+         * the org.apache.kafka.common.serialization.Serializer interface.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -4232,11 +4456,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * To use a custom worker pool for continue routing Exchange after kafka
-         * server has acknowledged the message that was sent to it from
-         * KafkaProducer using asynchronous non-blocking processing. If using
-         * this option, then you must handle the lifecycle of the thread pool to
-         * shut the pool down when no longer needed.
+         * The thread pool on which the producer continues routing the exchange
+         * after Kafka has acknowledged the records (the send callback runs on
+         * the I/O thread of the Kafka producer, which must not route). Only
+         * used when synchronous is disabled. Camel does not shut down a pool
+         * set here: you manage its lifecycle. If not set, the producer creates
+         * a pool with workerPoolCoreSize and workerPoolMaxSize threads.
          * 
          * The option is a: <code>java.util.concurrent.ExecutorService</code>
          * type.
@@ -4251,11 +4476,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * To use a custom worker pool for continue routing Exchange after kafka
-         * server has acknowledged the message that was sent to it from
-         * KafkaProducer using asynchronous non-blocking processing. If using
-         * this option, then you must handle the lifecycle of the thread pool to
-         * shut the pool down when no longer needed.
+         * The thread pool on which the producer continues routing the exchange
+         * after Kafka has acknowledged the records (the send callback runs on
+         * the I/O thread of the Kafka producer, which must not route). Only
+         * used when synchronous is disabled. Camel does not shut down a pool
+         * set here: you manage its lifecycle. If not set, the producer creates
+         * a pool with workerPoolCoreSize and workerPoolMaxSize threads.
          * 
          * The option will be converted to a
          * <code>java.util.concurrent.ExecutorService</code> type.
@@ -4270,10 +4496,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Number of core threads for the worker pool for continue routing
-         * Exchange after kafka server has acknowledged the message that was
-         * sent to it from KafkaProducer using asynchronous non-blocking
-         * processing.
+         * The number of core threads of the worker pool that the producer
+         * creates when workerPool is not set, on which it continues routing the
+         * exchange after Kafka has acknowledged the records.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -4288,10 +4513,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Number of core threads for the worker pool for continue routing
-         * Exchange after kafka server has acknowledged the message that was
-         * sent to it from KafkaProducer using asynchronous non-blocking
-         * processing.
+         * The number of core threads of the worker pool that the producer
+         * creates when workerPool is not set, on which it continues routing the
+         * exchange after Kafka has acknowledged the records.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -4307,10 +4531,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Maximum number of threads for the worker pool for continue routing
-         * Exchange after kafka server has acknowledged the message that was
-         * sent to it from KafkaProducer using asynchronous non-blocking
-         * processing.
+         * The maximum number of threads of the worker pool that the producer
+         * creates when workerPool is not set, on which it continues routing the
+         * exchange after Kafka has acknowledged the records.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -4325,10 +4548,9 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Maximum number of threads for the worker pool for continue routing
-         * Exchange after kafka server has acknowledged the message that was
-         * sent to it from KafkaProducer using asynchronous non-blocking
-         * processing.
+         * The maximum number of threads of the worker pool that the producer
+         * creates when workerPool is not set, on which it continues routing the
+         * exchange after Kafka has acknowledged the records.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -4344,13 +4566,14 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets interceptors for producer or consumers. Producer interceptors
-         * have to be classes implementing
-         * org.apache.kafka.clients.producer.ProducerInterceptor Consumer
-         * interceptors have to be classes implementing
-         * org.apache.kafka.clients.consumer.ConsumerInterceptor Note that if
-         * you use Producer interceptor on a consumer it will throw a class cast
-         * exception in runtime.
+         * Comma-separated class names of Kafka interceptors
+         * (interceptor.classes), set on both the Kafka producer and the Kafka
+         * consumer of the endpoint. A producer interceptor implements
+         * org.apache.kafka.clients.producer.ProducerInterceptor, a consumer
+         * interceptor org.apache.kafka.clients.consumer.ConsumerInterceptor. A
+         * Kafka client fails to start (KafkaException) when the list has an
+         * interceptor of the other kind, so use it on an endpoint that only
+         * produces or only consumes.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -4493,10 +4716,11 @@ public interface KafkaEndpointBuilderFactory {
          * (typically operating system usernames). The rules are evaluated in
          * order, and the first rule that matches a principal name is used to
          * map it to a short name. Any later rules in the list are ignored. By
-         * default, principal names of the form {username}/{hostname}{REALM} are
-         * mapped to {username}. For more details on the format, please see the
-         * Security Authorization and ACLs documentation (at the Apache Kafka
-         * project website). Multiple values can be separated by comma.
+         * default, principal names made of a username, a hostname and a
+         * Kerberos realm are mapped to the username. For more details on the
+         * format, please see the Security Authorization and ACLs documentation
+         * (at the Apache Kafka project website). Multiple values can be
+         * separated by comma.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -4882,11 +5106,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option is a:
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -4901,11 +5126,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -4921,15 +5147,15 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The list of protocols enabled for SSL connections. The default is
-         * TLSv1.2,TLSv1.3 when running with Java 11 or newer, TLSv1.2
-         * otherwise. With the default value for Java 11, clients and servers
-         * will prefer TLSv1.3 if both support it and fallback to TLSv1.2
-         * otherwise (assuming both support at least TLSv1.2). This default
-         * should be fine for most cases. Also see the config documentation for
-         * SslProtocol.
+         * TLSv1.2,TLSv1.3. This means that clients and servers will prefer
+         * TLSv1.3 if both support it and fallback to TLSv1.2 otherwise
+         * (assuming both support at least TLSv1.2). This default should be fine
+         * for most use cases. Also see the documentation of sslProtocol to
+         * understand how it can impact the TLS version negotiation behavior.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.2,TLSv1.3
          * Group: security
          * 
          * @param sslEnabledProtocols the value to set
@@ -5022,7 +5248,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The file format of the key store file. This is optional for the
-         * client. The default value is JKS.
+         * client. The supported values are JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -5038,18 +5264,17 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The SSL protocol used to generate the SSLContext. The default is
-         * TLSv1.3 when running with Java 11 or newer, TLSv1.2 otherwise. This
-         * value should be fine for most use cases. Allowed values in recent
-         * JVMs are TLSv1.2 and TLSv1.3. TLS, TLSv1.1, SSL, SSLv2 and SSLv3 may
-         * be supported in older JVMs, but their usage is discouraged due to
-         * known security vulnerabilities. With the default value for this
-         * config and sslEnabledProtocols, clients will downgrade to TLSv1.2 if
-         * the server does not support TLSv1.3. If this config is set to
-         * TLSv1.2, clients will not use TLSv1.3 even if it is one of the values
-         * in sslEnabledProtocols and the server only supports TLSv1.3.
+         * TLSv1.3, which should be fine for most use cases. A typical
+         * alternative to the default is TLSv1.2. Allowed values for this config
+         * are dependent on the JVM. Clients using the defaults for this config
+         * and sslEnabledProtocols will downgrade to TLSv1.2 if the server does
+         * not support TLSv1.3. If this config is set to TLSv1.2, however,
+         * clients will not use TLSv1.3 even if it is one of the values in
+         * sslEnabledProtocols and the server only supports TLSv1.3.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.3
          * Group: security
          * 
          * @param sslProtocol the value to set
@@ -5123,7 +5348,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The file format of the trust store file. The default value is JKS.
+         * The file format of the trust store file. The supported values are
+         * JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -5194,10 +5420,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether the producer should store the RecordMetadata results from
-         * sending to Kafka. The results are stored in a List containing the
-         * RecordMetadata metadata's. The list is stored on a header with the
-         * key KafkaConstants#KAFKA_RECORD_META.
+         * Whether the producer stores the RecordMetadata (topic, partition,
+         * offset and timestamp) that Kafka returns for the records it sent, as
+         * a List of RecordMetadata in the CamelKafkaRecordMeta header. With an
+         * Iterable body (see useIterator), the list has the metadata of every
+         * record, and each element that is an Exchange or a Message gets the
+         * metadata of its own record in the same header.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -5212,10 +5440,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Whether the producer should store the RecordMetadata results from
-         * sending to Kafka. The results are stored in a List containing the
-         * RecordMetadata metadata's. The list is stored on a header with the
-         * key KafkaConstants#KAFKA_RECORD_META.
+         * Whether the producer stores the RecordMetadata (topic, partition,
+         * offset and timestamp) that Kafka returns for the records it sent, as
+         * a List of RecordMetadata in the CamelKafkaRecordMeta header. With an
+         * Iterable body (see useIterator), the list has the metadata of every
+         * record, and each element that is an Exchange or a Message gets the
+         * metadata of its own record in the same header.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -5230,11 +5460,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaConsumer and
-         * org.apache.kafka.clients.producer.KafkaProducer instances. This
-         * allows to configure a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * The factory that creates the Kafka clients
+         * (org.apache.kafka.clients.consumer.KafkaConsumer and
+         * org.apache.kafka.clients.producer.KafkaProducer) from the properties
+         * of the endpoint, and gives their bootstrap servers, for example to
+         * create clients that extend the Kafka clients. The default
+         * DefaultKafkaClientFactory creates the Kafka clients and uses the
+         * brokers option.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.KafkaClientFactory</code>
@@ -5250,11 +5482,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaConsumer and
-         * org.apache.kafka.clients.producer.KafkaProducer instances. This
-         * allows to configure a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * The factory that creates the Kafka clients
+         * (org.apache.kafka.clients.consumer.KafkaConsumer and
+         * org.apache.kafka.clients.producer.KafkaProducer) from the properties
+         * of the endpoint, and gives their bootstrap servers, for example to
+         * create clients that extend the Kafka clients. The default
+         * DefaultKafkaClientFactory creates the Kafka clients and uses the
+         * brokers option.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.KafkaClientFactory</code>
@@ -5270,7 +5504,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets whether synchronous processing should be strictly used.
+         * Whether the producer sends synchronously: the routing thread sends
+         * the records and waits until Kafka has acknowledged them, and no
+         * worker pool is used. If false, the producer is asynchronous: the
+         * routing of the exchange continues on the worker pool when Kafka has
+         * acknowledged the records.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -5285,7 +5523,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets whether synchronous processing should be strictly used.
+         * Whether the producer sends synchronously: the routing thread sends
+         * the records and waits until Kafka has acknowledged them, and no
+         * worker pool is used. If false, the producer is asynchronous: the
+         * routing of the exchange continues on the worker pool when Kafka has
+         * acknowledged the records.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -5318,7 +5560,7 @@ public interface KafkaEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -5342,7 +5584,7 @@ public interface KafkaEndpointBuilderFactory {
          * configurations (e.g.: new Kafka properties that are not reflected yet
          * in Camel configurations), the properties have to be prefixed with
          * additionalProperties., e.g.:
-         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. This is a multi-value option with prefix: additionalProperties.
+         * additionalProperties.transactional.id=12345&amp;additionalProperties.schema.registry.url=http://localhost:8811/avro. If the properties are set in the application.properties file, they must be prefixed with camel.component.kafka.additional-properties (camel.component.kafka-share.additional-properties for the Kafka Share component) followed by the property name enclosed in square brackets, for example the delivery.timeout.ms property in square brackets. When sslContextParameters is configured, additional properties whose names start with ssl. are ignored because that SSL context configures the complete TLS engine. This is a multi-value option with prefix: additionalProperties.
          * 
          * The option is a: <code>java.util.Map&lt;java.lang.String,
          * java.lang.Object&gt;</code> type.
@@ -5540,9 +5782,11 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * A list of classes to use as metrics reporters. Implementing the
-         * MetricReporter interface allows plugging in classes that will be
-         * notified of new metric creation. The JmxReporter is always included
-         * to register JMX statistics.
+         * org.apache.kafka.common.metrics.MetricsReporter interface allows
+         * plugging in classes that will be notified of new metric creation.
+         * When custom reporters are set and
+         * org.apache.kafka.common.metrics.JmxReporter is needed, it has to be
+         * explicitly added to the list.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -5619,7 +5863,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -5635,7 +5879,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The size of the TCP receive buffer (SO_RCVBUF) to use when reading
-         * data.
+         * data. If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -5690,10 +5934,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -5708,10 +5954,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The amount of time to wait before attempting to reconnect to a given
-         * host. This avoids repeatedly connecting to a host in a tight loop.
-         * This backoff applies to all requests sent by the consumer to the
-         * broker.
+         * The base amount of time to wait before attempting to reconnect to a
+         * given host. This avoids repeatedly connecting to a host in a tight
+         * loop. This backoff applies to all connection attempts by the client
+         * to a broker. This value is the initial backoff value and will
+         * increase exponentially for each consecutive connection failure, up to
+         * the reconnectBackoffMaxMs value.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -5815,7 +6063,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option is a: <code>java.lang.Integer</code> type.
          * 
@@ -5830,7 +6079,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Socket write buffer size.
+         * The size of the TCP send buffer (SO_SNDBUF) to use when sending data.
+         * If the value is -1, the OS default will be used.
          * 
          * The option will be converted to a <code>java.lang.Integer</code>
          * type.
@@ -5878,13 +6128,14 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets interceptors for producer or consumers. Producer interceptors
-         * have to be classes implementing
-         * org.apache.kafka.clients.producer.ProducerInterceptor Consumer
-         * interceptors have to be classes implementing
-         * org.apache.kafka.clients.consumer.ConsumerInterceptor Note that if
-         * you use Producer interceptor on a consumer it will throw a class cast
-         * exception in runtime.
+         * Comma-separated class names of Kafka interceptors
+         * (interceptor.classes), set on both the Kafka producer and the Kafka
+         * consumer of the endpoint. A producer interceptor implements
+         * org.apache.kafka.clients.producer.ProducerInterceptor, a consumer
+         * interceptor org.apache.kafka.clients.consumer.ConsumerInterceptor. A
+         * Kafka client fails to start (KafkaException) when the list has an
+         * interceptor of the other kind, so use it on an endpoint that only
+         * produces or only consumes.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -6027,10 +6278,11 @@ public interface KafkaEndpointBuilderFactory {
          * (typically operating system usernames). The rules are evaluated in
          * order, and the first rule that matches a principal name is used to
          * map it to a short name. Any later rules in the list are ignored. By
-         * default, principal names of the form {username}/{hostname}{REALM} are
-         * mapped to {username}. For more details on the format, please see the
-         * Security Authorization and ACLs documentation (at the Apache Kafka
-         * project website). Multiple values can be separated by comma.
+         * default, principal names made of a username, a hostname and a
+         * Kerberos realm are mapped to the username. For more details on the
+         * format, please see the Security Authorization and ACLs documentation
+         * (at the Apache Kafka project website). Multiple values can be
+         * separated by comma.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -6416,11 +6668,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option is a:
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -6435,11 +6688,12 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * SSL configuration using a Camel SSLContextParameters object. If
-         * configured, it's applied before the other SSL endpoint parameters.
-         * NOTE: Kafka only supports loading keystore from file locations, so
-         * prefix the location with file: in the KeyStoreParameters.resource
-         * option.
+         * SSL configuration using a Camel SSLContextParameters object. When
+         * configured, Camel creates Kafka TLS engines with its own
+         * SslEngineFactory and this SSL context. It takes precedence over the
+         * other SSL endpoint options and additionalProperties entries whose
+         * names start with ssl.; only sslEndpointAlgorithm remains applicable
+         * for broker hostname verification.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.support.jsse.SSLContextParameters</code> type.
@@ -6455,15 +6709,15 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The list of protocols enabled for SSL connections. The default is
-         * TLSv1.2,TLSv1.3 when running with Java 11 or newer, TLSv1.2
-         * otherwise. With the default value for Java 11, clients and servers
-         * will prefer TLSv1.3 if both support it and fallback to TLSv1.2
-         * otherwise (assuming both support at least TLSv1.2). This default
-         * should be fine for most cases. Also see the config documentation for
-         * SslProtocol.
+         * TLSv1.2,TLSv1.3. This means that clients and servers will prefer
+         * TLSv1.3 if both support it and fallback to TLSv1.2 otherwise
+         * (assuming both support at least TLSv1.2). This default should be fine
+         * for most use cases. Also see the documentation of sslProtocol to
+         * understand how it can impact the TLS version negotiation behavior.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.2,TLSv1.3
          * Group: security
          * 
          * @param sslEnabledProtocols the value to set
@@ -6556,7 +6810,7 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The file format of the key store file. This is optional for the
-         * client. The default value is JKS.
+         * client. The supported values are JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -6572,18 +6826,17 @@ public interface KafkaEndpointBuilderFactory {
         }
         /**
          * The SSL protocol used to generate the SSLContext. The default is
-         * TLSv1.3 when running with Java 11 or newer, TLSv1.2 otherwise. This
-         * value should be fine for most use cases. Allowed values in recent
-         * JVMs are TLSv1.2 and TLSv1.3. TLS, TLSv1.1, SSL, SSLv2 and SSLv3 may
-         * be supported in older JVMs, but their usage is discouraged due to
-         * known security vulnerabilities. With the default value for this
-         * config and sslEnabledProtocols, clients will downgrade to TLSv1.2 if
-         * the server does not support TLSv1.3. If this config is set to
-         * TLSv1.2, clients will not use TLSv1.3 even if it is one of the values
-         * in sslEnabledProtocols and the server only supports TLSv1.3.
+         * TLSv1.3, which should be fine for most use cases. A typical
+         * alternative to the default is TLSv1.2. Allowed values for this config
+         * are dependent on the JVM. Clients using the defaults for this config
+         * and sslEnabledProtocols will downgrade to TLSv1.2 if the server does
+         * not support TLSv1.3. If this config is set to TLSv1.2, however,
+         * clients will not use TLSv1.3 even if it is one of the values in
+         * sslEnabledProtocols and the server only supports TLSv1.3.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
+         * Default: TLSv1.3
          * Group: security
          * 
          * @param sslProtocol the value to set
@@ -6657,7 +6910,8 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * The file format of the trust store file. The default value is JKS.
+         * The file format of the trust store file. The supported values are
+         * JKS, PKCS12 and PEM.
          * 
          * The option is a: <code>java.lang.String</code> type.
          * 
@@ -6685,11 +6939,13 @@ public interface KafkaEndpointBuilderFactory {
         }
 
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaConsumer and
-         * org.apache.kafka.clients.producer.KafkaProducer instances. This
-         * allows to configure a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * The factory that creates the Kafka clients
+         * (org.apache.kafka.clients.consumer.KafkaConsumer and
+         * org.apache.kafka.clients.producer.KafkaProducer) from the properties
+         * of the endpoint, and gives their bootstrap servers, for example to
+         * create clients that extend the Kafka clients. The default
+         * DefaultKafkaClientFactory creates the Kafka clients and uses the
+         * brokers option.
          * 
          * The option is a:
          * <code>org.apache.camel.component.kafka.KafkaClientFactory</code>
@@ -6705,11 +6961,13 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Factory to use for creating
-         * org.apache.kafka.clients.consumer.KafkaConsumer and
-         * org.apache.kafka.clients.producer.KafkaProducer instances. This
-         * allows to configure a custom factory to create instances with logic
-         * that extends the vanilla Kafka clients.
+         * The factory that creates the Kafka clients
+         * (org.apache.kafka.clients.consumer.KafkaConsumer and
+         * org.apache.kafka.clients.producer.KafkaProducer) from the properties
+         * of the endpoint, and gives their bootstrap servers, for example to
+         * create clients that extend the Kafka clients. The default
+         * DefaultKafkaClientFactory creates the Kafka clients and uses the
+         * brokers option.
          * 
          * The option will be converted to a
          * <code>org.apache.camel.component.kafka.KafkaClientFactory</code>
@@ -6725,7 +6983,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets whether synchronous processing should be strictly used.
+         * Whether the producer sends synchronously: the routing thread sends
+         * the records and waits until Kafka has acknowledged them, and no
+         * worker pool is used. If false, the producer is asynchronous: the
+         * routing of the exchange continues on the worker pool when Kafka has
+         * acknowledged the records.
          * 
          * The option is a: <code>boolean</code> type.
          * 
@@ -6740,7 +7002,11 @@ public interface KafkaEndpointBuilderFactory {
             return this;
         }
         /**
-         * Sets whether synchronous processing should be strictly used.
+         * Whether the producer sends synchronously: the routing thread sends
+         * the records and waits until Kafka has acknowledged them, and no
+         * worker pool is used. If false, the producer is asynchronous: the
+         * routing of the exchange continues on the worker pool when Kafka has
+         * acknowledged the records.
          * 
          * The option will be converted to a <code>boolean</code> type.
          * 
@@ -6781,9 +7047,10 @@ public interface KafkaEndpointBuilderFactory {
          * Syntax: <code>kafka:topic</code>
          * 
          * Path parameter: topic (required)
-         * Name of the topic to use. On the consumer you can use comma to
-         * separate multiple topics. A producer can only send a message to a
-         * single topic.
+         * Name of the topic. On the consumer, a comma-separated list of topics,
+         * or a regular expression when topicIsPattern is enabled. On the
+         * producer, a single topic: the CamelKafkaOverrideTopic header
+         * overrides it.
          * 
          * @param path topic
          * @return the dsl builder
@@ -6802,9 +7069,10 @@ public interface KafkaEndpointBuilderFactory {
          * Syntax: <code>kafka:topic</code>
          * 
          * Path parameter: topic (required)
-         * Name of the topic to use. On the consumer you can use comma to
-         * separate multiple topics. A producer can only send a message to a
-         * single topic.
+         * Name of the topic. On the consumer, a comma-separated list of topics,
+         * or a regular expression when topicIsPattern is enabled. On the
+         * producer, a single topic: the CamelKafkaOverrideTopic header
+         * overrides it.
          * 
          * @param componentName to use a custom component name for the endpoint
          * instead of the default name
@@ -6827,7 +7095,9 @@ public interface KafkaEndpointBuilderFactory {
         public static final KafkaHeaderNameBuilder INSTANCE = new KafkaHeaderNameBuilder();
 
         /**
-         * Explicitly specify the partition.
+         * The partition (0-based) to send the record to. The partitionKey
+         * option takes precedence. If neither is set, the partitioner chooses
+         * the partition.
          * 
          * The option is a: {@code Integer} type.
          * 
@@ -6851,9 +7121,12 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaPartition";
         }
         /**
-         * Producer: The key of the message in order to ensure that all related
-         * message goes in the same partition. Consumer: The key of the message
-         * if configured.
+         * Producer: the key of the record, converted for the keySerializer. The
+         * key option takes precedence, except for an element of an Iterable
+         * body that is an Exchange or a Message with this header. The default
+         * partitioner sends the records with the same key to the same partition
+         * (unless partitionerIgnoreKeys is true). Consumer: the key of the
+         * record. The header is not set when the record has no key.
          * 
          * The option is a: {@code Object} type.
          * 
@@ -6878,8 +7151,8 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaTopic";
         }
         /**
-         * The topic to which send the message (override and takes precedence),
-         * and the header is not preserved.
+         * The topic to send the record to, instead of the topic of the
+         * endpoint. The producer removes the header from the message.
          * 
          * The option is a: {@code String} type.
          * 
@@ -6903,7 +7176,9 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaOffset";
         }
         /**
-         * The record headers.
+         * The headers of the record, as the Kafka Headers object. The headers
+         * are also mapped one by one to message headers, through the
+         * headerFilterStrategy and the headerDeserializer.
          * 
          * The option is a: {@code org.apache.kafka.common.header.Headers} type.
          * 
@@ -6915,8 +7190,9 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaHeaders";
         }
         /**
-         * Whether or not it's the last record before commit (only available if
-         * autoCommitEnable endpoint parameter is false).
+         * Whether the record is the last record of its partition in the current
+         * poll. Only set when autoCommitEnable is false or offsetRepository is
+         * set, and not in batching mode.
          * 
          * The option is a: {@code Boolean} type.
          * 
@@ -6928,9 +7204,9 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaLastRecordBeforeCommit";
         }
         /**
-         * Indicates the last record within the current poll request (only
-         * available if autoCommitEnable endpoint parameter is false or
-         * allowManualCommit is true).
+         * Whether the record is the last record of the current poll. Only set
+         * when autoCommitEnable is false, offsetRepository is set or
+         * allowManualCommit is true, and not in batching mode.
          * 
          * The option is a: {@code Boolean} type.
          * 
@@ -6942,7 +7218,8 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaLastPollRecord";
         }
         /**
-         * The timestamp of the message.
+         * The timestamp of the record, in milliseconds since the epoch: the
+         * create time or the log append time, as configured on the topic.
          * 
          * The option is a: {@code Long} type.
          * 
@@ -6954,9 +7231,24 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaTimestamp";
         }
         /**
-         * The ProducerRecord also has an associated timestamp. If the user did
-         * provide a timestamp, the producer will stamp the record with the
-         * provided timestamp and the header is not preserved.
+         * The timestamp of the record, in milliseconds since the epoch, the
+         * same value as the CamelKafkaTimestamp header.
+         * Message.getMessageTimestamp() returns it.
+         * 
+         * The option is a: {@code Long} type.
+         * 
+         * Group: consumer
+         * 
+         * @return the name of the header {@code MessageTimestamp}.
+         */
+        public String messageTimestamp() {
+            return "CamelMessageTimestamp";
+        }
+        /**
+         * The timestamp of the record, in milliseconds since the epoch. If not
+         * set, the Kafka producer uses the current time. On a topic with the
+         * LogAppendTime timestamp type, the broker replaces it with its own
+         * time. The producer removes the header from the message.
          * 
          * The option is a: {@code Long} type.
          * 
@@ -6968,8 +7260,9 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaOverrideTimestamp";
         }
         /**
-         * The metadata (only configured if recordMetadata endpoint parameter is
-         * true).
+         * The RecordMetadata (topic, partition, offset and timestamp) that
+         * Kafka returned for the sent records. Only set when the recordMetadata
+         * option is true.
          * 
          * The option is a: {@code List<RecordMetadata>} type.
          * 
@@ -6981,8 +7274,9 @@ public interface KafkaEndpointBuilderFactory {
             return "CamelKafkaRecordMeta";
         }
         /**
-         * Can be used for forcing manual offset commit when using Kafka
-         * consumer.
+         * The KafkaManualCommit whose commit() method commits the offset of the
+         * record (in batching mode, the batch exchange has the one of the last
+         * record). Only set when allowManualCommit is true.
          * 
          * The option is a: {@code
          * org.apache.camel.component.kafka.consumer.KafkaManualCommit} type.
