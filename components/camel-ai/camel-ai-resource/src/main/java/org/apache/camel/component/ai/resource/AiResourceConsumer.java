@@ -181,9 +181,20 @@ public class AiResourceConsumer extends DefaultConsumer implements Suspendable {
             return;
         }
         if (registeredTags != null) {
-            for (String tag : registeredTags) {
-                LOG.debug("Registering resource '{}' with tag '{}'", registeredSpec.getUri(), tag);
-                registry.put(tag, registeredSpec);
+            int registered = 0;
+            try {
+                for (String tag : registeredTags) {
+                    LOG.debug("Registering resource '{}' with tag '{}'", registeredSpec.getUri(), tag);
+                    registry.put(tag, registeredSpec);
+                    registered++;
+                }
+            } catch (RuntimeException e) {
+                // roll back the tags registered so far: a failed resume leaves the consumer failed, and stop() does
+                // not deregister a failed consumer
+                for (int i = 0; i < registered; i++) {
+                    registry.remove(registeredTags[i], registeredSpec);
+                }
+                throw e;
             }
         } else if (registeredInDefaultPool) {
             LOG.debug("Registering resource '{}' in default pool (no tags)", registeredSpec.getUri());
