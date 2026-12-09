@@ -232,6 +232,47 @@ public interface LangChain4jAgentEndpointBuilderFactory {
             return this;
         }
         /**
+         * The maximum number of times the output guardrails check an answer of
+         * the model, the first one included: a retry or reprompt outcome calls
+         * the model again at most this value minus one times. 0 or 1 disable
+         * retries. When not set, the max retries of the agentConfiguration
+         * (aiServicesCustomizer) apply, else the LangChain4j default (2, one
+         * retry). It replaces the value of the aiServicesCustomizer. Only works
+         * when Camel creates the agent, from agentConfiguration or provider.
+         * 
+         * The option is a: <code>java.lang.Integer</code> type.
+         * 
+         * Group: producer
+         * 
+         * @param guardrailMaxRetries the value to set
+         * @return the dsl builder
+         */
+        default LangChain4jAgentEndpointBuilder guardrailMaxRetries(Integer guardrailMaxRetries) {
+            doSetProperty("guardrailMaxRetries", guardrailMaxRetries);
+            return this;
+        }
+        /**
+         * The maximum number of times the output guardrails check an answer of
+         * the model, the first one included: a retry or reprompt outcome calls
+         * the model again at most this value minus one times. 0 or 1 disable
+         * retries. When not set, the max retries of the agentConfiguration
+         * (aiServicesCustomizer) apply, else the LangChain4j default (2, one
+         * retry). It replaces the value of the aiServicesCustomizer. Only works
+         * when Camel creates the agent, from agentConfiguration or provider.
+         * 
+         * The option will be converted to a <code>java.lang.Integer</code>
+         * type.
+         * 
+         * Group: producer
+         * 
+         * @param guardrailMaxRetries the value to set
+         * @return the dsl builder
+         */
+        default LangChain4jAgentEndpointBuilder guardrailMaxRetries(String guardrailMaxRetries) {
+            doSetProperty("guardrailMaxRetries", guardrailMaxRetries);
+            return this;
+        }
+        /**
          * A comma-separated list of guardrail tags. The agent checks each
          * message with the routes that start from an ai-guardrail endpoint with
          * one of these tags: the input routes before the model is called, the

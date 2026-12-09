@@ -29,7 +29,8 @@ import org.apache.camel.component.ai.guardrail.AiGuardrailType;
 
 /**
  * A LangChain4j output guardrail that runs the {@code ai-guardrail} routes of type {@code output} under its tags. Needs
- * {@code camel-ai-guardrail}.
+ * {@code camel-ai-guardrail}. A route {@code retry} or {@code reprompt} maps to LangChain4j {@code retry} or
+ * {@code reprompt}: LangChain4j calls the model again, up to the {@code maxRetries} of its output guardrails config.
  *
  * @since 4.25
  */
@@ -62,6 +63,9 @@ public class CamelRouteOutputGuardrail implements OutputGuardrail {
             case AiGuardrailResult.Rewrite rewrite -> successWith(rewrite.text());
             case AiGuardrailResult.Failure failure -> failure(failure.message());
             case AiGuardrailResult.Fatal fatal -> fatal(CamelRouteGuardrailSupport.fatalMessage(fatal));
+            case AiGuardrailResult.Retry retry -> retry.reprompt() != null
+                    ? reprompt(retry.message(), retry.reprompt())
+                    : retry(retry.message());
         };
     }
 
