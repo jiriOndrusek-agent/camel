@@ -65,4 +65,11 @@ public sealed interface AiGuardrailResult {
      */
     record Fatal(String guardrail, String message, Throwable cause) implements AiGuardrailResult {
     }
+
+    /**
+     * An output guardrail asks to call the model again (retry), with {@code reprompt} added as a user message when it
+     * is not {@code null} (reprompt). No other guardrail runs. Only for output guardrails.
+     */
+    record Retry(String guardrail, String message, String reprompt) implements AiGuardrailResult {
+    }
 }
