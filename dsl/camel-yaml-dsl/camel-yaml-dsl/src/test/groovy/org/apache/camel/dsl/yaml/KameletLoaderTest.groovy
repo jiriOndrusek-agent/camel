@@ -18,6 +18,8 @@ package org.apache.camel.dsl.yaml
 
 import org.apache.camel.component.mock.MockEndpoint
 import org.apache.camel.dsl.yaml.support.YamlTestSupport
+import org.apache.camel.dsl.yaml.support.model.MyBean
+import org.apache.camel.dsl.yaml.support.model.MyPrefixBeanBuilder
 import org.apache.camel.model.RouteTemplateDefinition
 import org.apache.camel.model.ToDefinition
 
@@ -616,4 +618,47 @@ class KameletLoaderTest extends YamlTestSupport {
         }
     }
 
+    def "kamelet with local bean via builderClass and type"() {
+        setup:
+            loadKamelets """
+                apiVersion: camel.apache.org/v1
+                kind: Kamelet
+                metadata:
+                  name: myBuilderBean
+                spec:
+                  definition:
+                    properties:
+                      greeting:
+                        type: string
+                  template:
+                    beans:
+                      - name: myBean
+                        type: "#class:${MyBean.class.name}"
+                        builderClass: ${MyPrefixBeanBuilder.class.name}
+                        builderMethod: build
+                        properties:
+                          prefix: "{{greeting}}"
+                    from:
+                      uri: "kamelet:source"
+                      steps:
+                        - to: "bean:{{myBean}}?method=getField1"
+            """
+            loadRoutes """
+                - from:
+                    uri: "direct:start"
+                    steps:
+                      - to: "kamelet:myBuilderBean?greeting=hello"
+                      - to: "mock:result"
+            """
+            withMock('mock:result') {
+                expectedBodiesReceived 'hello-built'
+            }
+        when:
+            context.start()
+            withTemplate {
+                to('direct:start').withBody('x').send()
+            }
+        then:
+            MockEndpoint.assertIsSatisfied(context)
+    }
 }
